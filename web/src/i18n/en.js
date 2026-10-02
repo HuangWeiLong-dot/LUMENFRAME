@@ -423,6 +423,13 @@ export default {
   'play.volume': 'Volume',
   'play.enterFullscreen': 'Full screen',
   'play.exitFullscreen': 'Exit full screen',
+  'play.prevEp': 'Previous episode',
+  'play.nextEp': 'Next episode',
+  'play.rate': 'Speed',
+  'play.quality': 'Quality',
+  'play.auto': 'Auto',
+  'play.pip': 'Picture in picture',
+  'play.more': 'More',
   'play.errNetwork':
     'Stream fetch failed: the source has likely expired, or this CDN does not allow cross-origin playback. Try another line or another source.',
   'play.errMedia': 'This stream cannot be decoded: unsupported codec or corrupt file. Try another line.',

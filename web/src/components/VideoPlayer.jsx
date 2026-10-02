@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../i18n'
 import { canPlayInline, epLabel } from '../playMedia'
+import { safeGetJSON, safeRemove, safeSetJSON } from '../storage'
 
 // 播放台：**常驻**在「在线播放」区块底部的一块，不盖整页、也不藏起来。
 //
@@ -120,6 +121,24 @@ async function prepareSource(url) {
 const BTN = 'inline-flex h-7 shrink-0 items-center gap-1.5 border px-2 text-xs transition'
 const ON_DARK = 'border-white/25 text-white/75 hover:border-white hover:bg-white hover:text-black'
 
+// 倍速档位。0.25x 和 4x 这种极端值不摆：前者没人看，后者听着都是噪声。
+const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
+
+// 长按倍速（B 站/YouTube 那种「按住临时加速」）：长按期间 2x，松手回到之前的倍速。
+const BOOST_RATE = 2
+// 多久算长按。手机端太短会跟单击/双击打架，太长又显得不跟手。
+const BOOST_DELAY = 450
+
+// 进度记忆的 key。凭 url 做主体 —— 它是这一集唯一的身份；title/subtitle/epName
+// 只在校验时用（见 restoreProgress），防止不同片撞出同一个短哈希。
+const PROGRESS_PREFIX = 'lf:prog:'
+function progressKey(item) {
+  const s = String(item?.url || '')
+  let h = 0
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0
+  return `${PROGRESS_PREFIX}${(h >>> 0).toString(36)}`
+}
+
 // 方块颜色 = 状态。zinc 空闲、amber 加载、emerald 可播、red 失败 ——
 // 色值沿用站点既有的 StatusBadge 语汇，不引入新颜色。
 const TONE = {
@@ -170,6 +189,62 @@ function IconVolume({ muted }) {
         <path d="M15.2 9.2 16.6 7.8 19.4 10.6 22.2 7.8 23.6 9.2 20.8 12l2.8 2.8-1.4 1.4-2.8-2.8-2.8 2.8-1.4-1.4 2.8-2.8z" />
       ) : (
         <path d="M15.5 8.5a4.5 4.5 0 0 1 0 7v-1.7a2.9 2.9 0 0 0 0-3.6zM17.8 5.6a8 8 0 0 1 0 12.8v-1.7a6.4 6.4 0 0 0 0-9.4z" />
+      )}
+    </svg>
+  )
+}
+
+// 上一集/下一集：竖线 + 三角的组合，跟 IconPlay 同一个笔法（填充、14px）。
+function IconPrev() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true">
+      <path d="M6 4h2.5v16H6zM19 5v14L9.5 12 19 5z" />
+    </svg>
+  )
+}
+
+function IconNext() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true">
+      <path d="M15.5 4H18v16h-2.5zM5 5l9.5 7L5 19V5z" />
+    </svg>
+  )
+}
+
+// 「倍速」：一个「▶▶」双箭头，表示快进。窄屏时控制条放不下文字，用图标。
+function IconRate() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true">
+      <path d="M4 5h3v14H4zM9 5h3l7 7-7 7H9z" />
+    </svg>
+  )
+}
+
+// 「画质」：一个「HD」方框，表示清晰度。窄屏时控制条放不下文字，用图标。
+function IconQuality() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true">
+      <path d="M3 5h18v14H3V5zm2 2v10h14V7H5zm2 2h2v6H7v-2H6v2H4V9h2v2h1V9zm5 0h4v6h-4v-2h2v-2h-2V9zm6 0h2l2 3-2 3h-2V9z" />
+    </svg>
+  )
+}
+
+function IconPip() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true">
+      <path d="M3 5h18v14H3V5zm2 2v10h14V7H5zm8 5h4v4h-4v-4z" />
+    </svg>
+  )
+}
+
+// 双击画面左/右侧的快退/快进反馈。弧形箭头，画在画面正中的黑块里（比控制条图标大）。
+function IconSeek({ back, className = 'h-8 w-8' }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
+      {back ? (
+        <path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z" />
+      ) : (
+        <path d="M12 5V2l5 4-5 4V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z" />
       )}
     </svg>
   )
@@ -241,6 +316,18 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
   const [volume, setVolume] = useState(1)
   const [fullscreen, setFullscreen] = useState(false)
   const [uiVisible, setUiVisible] = useState(true)
+  // 倍速。初值 1；不支持的浏览器（playbackRate 赋值抛错）在 setRate 里兜住，
+  // 按钮也只在 video 就绪后才有意义。
+  const [rate, setRate] = useState(1)
+  const [rateOpen, setRateOpen] = useState(false)
+  // 画质。hls.js 的 levels 在 MANIFEST_PARSED 时才有；空数组 = 没有可选项（MP4、
+  // 单档 HLS、或还没加载到清单），那时按钮不渲染。auto = true 即 hls.currentLevel = -1。
+  const [levels, setLevels] = useState([])
+  const [level, setLevel] = useState(-1)
+  const [levelOpen, setLevelOpen] = useState(false)
+  // 画中画。支持的判定放在渲染期（document.pictureInPictureEnabled），
+  // 不支持的浏览器那颗按钮压根不存在。
+  const [pip, setPip] = useState(false)
   // 集数选择的展开态。它跟着 url 一起关（见下面那个 [url] 的 effect）：选完一集就该看见画面。
   const [pickOpen, setPickOpen] = useState(false)
   // 画面正中那一下闪现的播放/暂停图标。**画面里必须有回声**：这个播放台的自绘控制条
@@ -249,6 +336,18 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
   // 它只闪一下、不常驻（常驻就成了遮挡），所以由定时器清掉，透明度过渡做淡出。
   const [tap, setTap] = useState({ on: false, kind: 'play' })
   const tapTimerRef = useRef(0)
+  // 单击/双击的分辨。双击 = 取消那一下单击（播放/暂停），改发快退/快进。
+  // 280ms 是手感上限：再慢单击就显出迟滞，再快双击的窗口又太苛刻。
+  const clickTimerRef = useRef(0)
+  // 双击发生时的落点（相对画面宽度的 0~1），决定是快退还是快进
+  const dblTapRef = useRef(null)
+  // 长按倍速（手机端长按画面 / 桌面端长按右箭头）。boostActive 只做「正在加速中」的提示态，
+  // 真正的倍速切换走 video.playbackRate，这样松手时恢复自然。
+  const boostTimerRef = useRef(0)
+  const boostRateBeforeRef = useRef(1)
+  const [boostActive, setBoostActive] = useState(false)
+  // 长按触发过加速后，松手带起的那次 click/tap 不算「点一下」（否则加速一停就跟着暂停了）。
+  const boostConsumedRef = useRef(false)
   // 进度条上指针的位置（0~1）。悬停就出，不只在拖动时出 ——
   // 「这条流总共多久、我想去的那一段在哪儿」是悬停时唯一想问的事。
   const [hover, setHover] = useState(null)
@@ -307,7 +406,8 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
   // 停在那儿的指针点下去会穿透到画面上，变成「点了有反应，但我想点的组件根本没出来」）。
   // 卡住时同理不收：那正是用户最想知道「前面还有多少缓冲」的一刻，而这一刻指针多半
   // 一动不动（人就在等），不收的话他永远看不到那根缓冲条。
-  const showUi = uiVisible || !playing || status !== 'ready' || pickOpen || atBottom || stalled
+  const showUi =
+    uiVisible || !playing || status !== 'ready' || pickOpen || atBottom || stalled || rateOpen || levelOpen
   const pct = (v) => `${duration > 0 ? Math.min(100, (v / duration) * 100) : 0}%`
 
   const fail = useCallback((key) => {
@@ -324,11 +424,13 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
     hideTimerRef.current = setTimeout(() => setUiVisible(false), 2600)
   }, [])
 
-  // 闪一下播放/暂停。触发点是 <video> 自己的 play/pause 事件，不是那几个按钮 ——
+  // 闪一下播放/暂停/快退/快进。触发点是 <video> 自己的 play/pause 事件，不是那几个按钮 ——
   // 点画面、按空格、按 k、自动播放、乃至播放器自己从缓冲里恢复，走的都是同一条路，
   // 挂在事件上就只有一份真相。520ms 够看清，又不至于挡着画面。
-  const showTap = useCallback((kind) => {
-    setTap({ on: true, kind })
+  // seek 类的 kind 带一个 seconds 参数（+10 / -10 / +5 / -5），画面上要显示出来，
+  // 不然用户只能看到箭头图标，不知道到底跳了几秒。
+  const showTap = useCallback((kind, seconds) => {
+    setTap({ on: true, kind, seconds: seconds ?? null })
     clearTimeout(tapTimerRef.current)
     tapTimerRef.current = setTimeout(() => setTap((s) => ({ ...s, on: false })), 520)
   }, [])
@@ -338,6 +440,9 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
       clearTimeout(hideTimerRef.current)
       clearTimeout(tapTimerRef.current)
       clearTimeout(stallTimerRef.current)
+      clearTimeout(progressTimerRef.current)
+      clearTimeout(clickTimerRef.current)
+      clearTimeout(boostTimerRef.current)
     },
     []
   )
@@ -353,11 +458,15 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
     }
   }, [])
 
+  // 所有「跳 N 秒」都走这一个口：双击画面、方向键、进度条方向键。
+  // 跳的同时在画面上闪一下「+10s / -5s」—— seek 这件事之前只有进度条动了，
+  // 但控制条在播放中是收起的，用户按完什么回声都看不到。
   const nudge = useCallback((delta) => {
     const v = videoRef.current
     if (!v || !Number.isFinite(v.duration)) return
     v.currentTime = Math.min(v.duration, Math.max(0, v.currentTime + delta))
-  }, [])
+    showTap(delta < 0 ? 'rewind' : 'forward', delta)
+  }, [showTap])
 
   const toggleMute = useCallback(() => {
     const v = videoRef.current
@@ -378,6 +487,94 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
     if (el.requestFullscreen) el.requestFullscreen()
     else videoRef.current?.webkitEnterFullscreen?.()
   }, [])
+
+  // ---- 倍速 ----
+  const setPlaybackRate = useCallback((r) => {
+    const v = videoRef.current
+    if (!v) return
+    try {
+      v.playbackRate = r
+      setRate(r)
+      setRateOpen(false)
+    } catch { /* 不支持的浏览器就静默放弃 */ }
+  }, [])
+
+  // ---- 长按倍速 ----
+  // 手机端按住画面、桌面端按住右箭头，都是「这一段我想快点过」：按住 2x，松手回到
+  // 之前的倍速。所以倍速本身不改动 state 里的 rate —— rate 是「用户选的常态倍速」，
+  // 加速只是临时的，松手那一刻 putBack 的就是它。
+  const boostStart = useCallback(() => {
+    const v = videoRef.current
+    if (!v || boostActive) return
+    boostRateBeforeRef.current = v.playbackRate || 1
+    try {
+      v.playbackRate = BOOST_RATE
+      setBoostActive(true)
+      bump()
+    } catch { /* 不支持 playbackRate 的机器就当没这个手势 */ }
+  }, [boostActive, bump])
+
+  const boostEnd = useCallback(() => {
+    const v = videoRef.current
+    clearTimeout(boostTimerRef.current)
+    if (!boostActive) return
+    if (v) {
+      try { v.playbackRate = boostRateBeforeRef.current } catch { /* 同上 */ }
+    }
+    setBoostActive(false)
+  }, [boostActive])
+
+  // ---- 上一集 / 下一集 ----
+  const hasPrev = epIdx > 0
+  const hasNext = epIdx >= 0 && epIdx < episodes.length - 1
+  const goPrev = useCallback(() => {
+    if (hasPrev) onSwitch?.(episodes[epIdx - 1])
+  }, [hasPrev, epIdx, episodes, onSwitch])
+  const goNext = useCallback(() => {
+    if (hasNext) onSwitch?.(episodes[epIdx + 1])
+  }, [hasNext, epIdx, episodes, onSwitch])
+
+  // ---- 画中画 ----
+  // document.pictureInPictureEnabled 是静态能力位，不支持 PiP 的浏览器（老 Safari、
+  // 部分安卓 WebView）整颗按钮不渲染 —— 摆一个点了没反应的按钮不如没有。
+  const pipSupported = typeof document !== 'undefined' && !!document.pictureInPictureEnabled
+  const togglePip = useCallback(async () => {
+    const v = videoRef.current
+    if (!v) return
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture()
+      } else {
+        await v.requestPictureInPicture()
+      }
+    } catch { /* 用户拒绝或浏览器策略拦掉，不抛 */ }
+  }, [])
+
+  // ---- 进度记忆 ----
+  const progressTimerRef = useRef(0)
+  const saveProgress = useCallback(() => {
+    const v = videoRef.current
+    if (!v || !Number.isFinite(v.duration) || !item) return
+    const t = v.currentTime
+    const d = v.duration
+    if (t > 5 && t < d * 0.95) {
+      safeSetJSON(progressKey(item), { t, title: item.title, subtitle: item.subtitle, epName: item.epName })
+    } else {
+      safeRemove(progressKey(item))
+    }
+  }, [item])
+  const restoreProgress = useCallback(() => {
+    if (!item) return
+    const saved = safeGetJSON(progressKey(item))
+    if (!saved?.t) return
+    // 校验：title 变了说明撞了哈希，不理它
+    if (saved.title !== item.title || saved.subtitle !== item.subtitle || saved.epName !== item.epName) return
+    const v = videoRef.current
+    if (v && Number.isFinite(v.duration) && saved.t < v.duration * 0.95) {
+      v.currentTime = saved.t
+      setCurrent(saved.t)
+    }
+  }, [item])
 
   useEffect(() => {
     const onFs = () => setFullscreen(Boolean(document.fullscreenElement))
@@ -432,6 +629,13 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
     setUiVisible(true)
     setPickOpen(false)
     setHover(null)
+    // 画质/倍速弹层跟着关上：它们只属于上一条流
+    setLevels([])
+    setLevel(-1)
+    setLevelOpen(false)
+    setRateOpen(false)
+    // 进度恢复不在这里做：此刻 <video> 的 duration 还是 NaN，restore 会判定越界而跳过。
+    // 真正恢复在 onLoadedMetadata 里（见 <video> 的事件）。
     // 在途的跳转跟着上一条流一起作废，否则新的那一条会一直等一个不会来的 seeked
     seekTargetRef.current = null
     // 上一条流的卡住态不能留给下一条
@@ -547,7 +751,13 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
           hlsRef.current = null
           fail(data.type === ErrorTypes.NETWORK_ERROR ? 'play.errNetwork' : 'play.errMedia')
         })
-        hls.on(Hls.Events.MANIFEST_PARSED, tryPlay)
+        // 画质档位：清单解析完就抄一份到 state。只有多档才值得摆选择器，
+        // 单档流留个按钮只会给用户一个「点了没用」的东西。
+        hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+          const lv = Array.isArray(data?.levels) ? data.levels : []
+          if (lv.length > 1) setLevels(lv.map((l, i) => ({ i, label: l.height ? `${l.height}P` : `L${i + 1}` })))
+          tryPlay()
+        })
         hls.loadSource(src)
         hls.attachMedia(el)
       })
@@ -578,6 +788,79 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
   useEffect(() => {
     if (fullscreen) bump()
   }, [fullscreen, bump])
+
+  // ---- 单击 / 双击 分辨 ----
+  // 双击 = 取消即将发生的那一下单击（播放/暂停），改发快退/快进。
+  const stageClick = useCallback(
+    (e) => {
+      // 长按加速刚结束：这一下 click 是松手带出来的，不是「点一下」，吞掉。
+      if (boostConsumedRef.current) {
+        boostConsumedRef.current = false
+        return
+      }
+      // 集数选择面板开着时，单击画面先关面板，不触发暂停——否则面板里的操作
+      // 和点画面操作会同时发生，显得混乱。
+      if (pickOpen || rateOpen || levelOpen) {
+        setPickOpen(false)
+        setRateOpen(false)
+        setLevelOpen(false)
+        bump()
+        return
+      }
+      clearTimeout(clickTimerRef.current)
+      clickTimerRef.current = setTimeout(() => {
+        // 用户手指没有跟来第二次——这真的是一次单击
+        if (dblTapRef.current) {
+          dblTapRef.current = null
+          return
+        }
+        toggle()
+      }, 280)
+    },
+    [pickOpen, rateOpen, levelOpen, bump, toggle]
+  )
+
+  const stageDoubleClick = useCallback((e) => {
+    clearTimeout(clickTimerRef.current)
+    const rect = e.currentTarget.getBoundingClientRect()
+    const x = e.clientX - rect.left
+    const zone = x < rect.width * 0.33 ? 'left' : x > rect.width * 0.66 ? 'right' : 'center'
+    if (zone === 'center') {
+      dblTapRef.current = null
+      return
+    }
+    const back = zone === 'left'
+    dblTapRef.current = { back }
+    // 快退/快进的画面回声由 nudge 统一发，这里不重复闪
+    nudge(back ? -10 : 10)
+  }, [nudge])
+
+  // ---- 长按倍速（手机端）----
+  // touchstart 起表，BOOST_DELAY 内手指没抬 = 这是长按：进 2x，并把松手带起的那次
+  // click 标记为「吞掉」。BOOST_DELAY 内抬手就是普通点按，交给 click 流程。
+  const stageTouchStart = useCallback(() => {
+    clearTimeout(boostTimerRef.current)
+    boostTimerRef.current = setTimeout(() => {
+      boostRateBeforeRef.current = videoRef.current?.playbackRate || 1
+      boostConsumedRef.current = true
+      boostStart()
+    }, BOOST_DELAY)
+  }, [boostStart])
+
+  const stageTouchEnd = useCallback(() => {
+    clearTimeout(boostTimerRef.current)
+    boostEnd()
+  }, [boostEnd])
+
+  // ---- 长按倍速（桌面端右箭头）----
+  // 短按 = 原来的快进 5s；按住不放（450ms）= 进 2x，松手恢复。
+  // 判定挪到 keyup：keydown 时先快进一次、起表；按住期间的 repeat keydown 忽略；
+  // keyup 时表还在就是短按，表已经走完就是长按，收尾恢复倍速。
+  const stageKeyUp = useCallback((e) => {
+    if (e.key !== 'ArrowRight' || e.defaultPrevented) return
+    clearTimeout(boostTimerRef.current)
+    boostEnd()
+  }, [boostEnd])
 
   // ---- 进度条：拖动、点击、键盘 ----
 
@@ -660,7 +943,15 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
       nudge(-5)
     } else if (e.key === 'ArrowRight') {
       e.preventDefault()
+      // 按住时的 repeat keydown 不重复快进：第一下已经快进过了，按住是长按倍速的前奏
+      if (e.repeat) return
       nudge(5)
+      clearTimeout(boostTimerRef.current)
+      boostTimerRef.current = setTimeout(() => {
+        boostRateBeforeRef.current = el.playbackRate || 1
+        boostConsumedRef.current = true
+        boostStart()
+      }, BOOST_DELAY)
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       el.volume = Math.min(1, el.volume + 0.1)
@@ -673,10 +964,32 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
     } else if (e.key === 'f' || e.key === 'F') {
       e.preventDefault()
       toggleFullscreen()
-    } else if (e.key === 'Escape' && pickOpen) {
-      // 全屏里的 Escape 归浏览器（退出全屏），这里只管集数选择
+    } else if (e.key === '<' || e.key === ',') {
       e.preventDefault()
-      setPickOpen(false)
+      const idx = RATES.findIndex((r) => Math.abs(r - rate) < 0.01)
+      if (idx > 0) setPlaybackRate(RATES[idx - 1])
+    } else if (e.key === '>' || e.key === '.') {
+      e.preventDefault()
+      const idx = RATES.findIndex((r) => Math.abs(r - rate) < 0.01)
+      if (idx >= 0 && idx < RATES.length - 1) setPlaybackRate(RATES[idx + 1])
+    } else if (e.key === 'p' || e.key === 'P') {
+      e.preventDefault()
+      goPrev()
+    } else if (e.key === 'n' || e.key === 'N') {
+      e.preventDefault()
+      goNext()
+    } else if (e.key === 'Escape') {
+      if (pickOpen) {
+        e.preventDefault()
+        setPickOpen(false)
+      } else if (rateOpen) {
+        e.preventDefault()
+        setRateOpen(false)
+      } else if (levelOpen) {
+        e.preventDefault()
+        setLevelOpen(false)
+      }
+      // 全屏里的 Escape 归浏览器（退出全屏），这里不管
     }
   }
 
@@ -734,7 +1047,11 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
         className={`relative bg-black ${fullscreen ? 'min-h-0 flex-1' : 'aspect-video'} ${
           on && !showUi && status === 'ready' ? 'cursor-none' : ''
         }`}
-        onClick={on ? toggle : undefined}
+        onClick={on ? stageClick : undefined}
+        onDoubleClick={on ? stageDoubleClick : undefined}
+        onTouchStart={on ? stageTouchStart : undefined}
+        onTouchEnd={on ? stageTouchEnd : undefined}
+        onTouchCancel={on ? stageTouchEnd : undefined}
         onPointerMove={on ? stageMove : undefined}
         // 进入画面和按下都算「用户来了」：只靠 pointermove 的话，指针**停在原地**
         // 时点一下是不会亮控制条的（全屏里最常见 —— 屏幕就一个画面，指针常常停着不动）。
@@ -742,6 +1059,7 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
         onPointerDown={on ? bump : undefined}
         onPointerLeave={on ? () => setAtBottom(false) : undefined}
         onKeyDown={on ? stageKey : undefined}
+        onKeyUp={on ? stageKeyUp : undefined}
         tabIndex={on ? 0 : -1}
         role={on ? 'button' : undefined}
         aria-label={on ? t('play.togglePlay') : undefined}
@@ -754,6 +1072,8 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
             onLoadedMetadata={(e) => {
               setStatus('ready')
               setDuration(e.currentTarget.duration || 0)
+              // 换流后恢复这一集的上次进度（如果有的话）
+              restoreProgress()
             }}
             onPlay={() => {
               setPlaying(true)
@@ -762,6 +1082,9 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
             onPause={() => {
               setPlaying(false)
               showTap('pause')
+              // 暂停是「可能要离开了」的信号，立刻记一笔，不等那 5s 节流
+              clearTimeout(progressTimerRef.current)
+              saveProgress()
             }}
             // 卡住 / 恢复。用这一对事件而不是看 currentTime 走不走：事件是元素自己报的
             // 「我现在没有数据可放」，而时间戳不动也可能是用户暂停。判据只有一份。
@@ -773,6 +1096,19 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
               // 跳转在途时以目标位置为准（见 seekTo）：拖动的 suppress 只管手指按着那一段
               if (draggingRef.current || seekTargetRef.current !== null) return
               setCurrent(e.currentTarget.currentTime)
+              // 进度记忆 5s 节流写一次：timeupdate 触发太密，直接写会把 localStorage 打热
+              clearTimeout(progressTimerRef.current)
+              progressTimerRef.current = setTimeout(saveProgress, 5000)
+            }}
+            onEnded={() => {
+              // 看完就清掉这一集的记忆，下次点开从头来
+              if (item) safeRemove(progressKey(item))
+            }}
+            onEnterPictureInPicture={() => setPip(true)}
+            onLeavePictureInPicture={() => setPip(false)}
+            onRateChange={(e) => {
+              // 别处改的倍速（如键盘快捷键直接改 el.playbackRate）也同步回来
+              setRate(e.currentTarget.playbackRate)
             }}
             onSeeked={(e) => {
               seekTargetRef.current = null
@@ -823,9 +1159,39 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
             }`}
             aria-hidden="true"
           >
-            <span className="flex h-16 w-16 items-center justify-center bg-black/55 text-white">
-              {tap.kind === 'pause' ? <IconPause className="h-8 w-8" /> : <IconPlay className="h-8 w-8" />}
+            <span className="flex h-16 w-16 flex-col items-center justify-center bg-black/55 text-white">
+              {tap.kind === 'pause' ? (
+                <IconPause className="h-8 w-8" />
+              ) : tap.kind === 'rewind' ? (
+                <>
+                  <IconSeek back className="h-7 w-7" />
+                  {tap.seconds != null && (
+                    <span className="mt-0.5 text-xs tabular-nums leading-none">{tap.seconds}s</span>
+                  )}
+                </>
+              ) : tap.kind === 'forward' ? (
+                <>
+                  <IconSeek className="h-7 w-7" />
+                  {tap.seconds != null && (
+                    <span className="mt-0.5 text-xs tabular-nums leading-none">+{tap.seconds}s</span>
+                  )}
+                </>
+              ) : (
+                <IconPlay className="h-8 w-8" />
+              )}
             </span>
+          </div>
+        )}
+
+        {/* 长按加速中的角标：左上角挂一个「2x」小标，提示用户「我在加速」。
+            它不像 tap 那样一闪而过，而是在按住期间常驻，所以不加过渡。
+            不放右上角：窄屏时那里是汉堡按钮的位置，两个会叠在一起。 */}
+        {on && status === 'ready' && boostActive && (
+          <div
+            className="pointer-events-none absolute left-3 top-3 bg-black/70 px-2 py-1 text-xs font-bold text-white"
+            aria-hidden="true"
+          >
+            {BOOST_RATE}x
           </div>
         )}
 
@@ -848,6 +1214,8 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
         {on && status === 'ready' && (
           <div
             onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
             className={`absolute inset-x-0 bottom-0 transition-opacity duration-200 motion-reduce:transition-none ${
               showUi ? 'opacity-100' : 'pointer-events-none opacity-0'
             }`}
@@ -886,6 +1254,71 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
                       </button>
                     )
                   })}
+                </div>
+              </div>
+            )}
+
+            {/* 倍速选择：跟集数选择同层（控制条上方），不挡进度条。 */}
+            {rateOpen && (
+              <div className="border-t border-white/15 bg-black/80 px-3 py-2.5">
+                <div className="flex flex-wrap gap-1">
+                  {RATES.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setPlaybackRate(r)}
+                      className={`min-w-[2.75rem] border px-2 py-1 text-center text-xs tabular-nums transition ${
+                        rate === r
+                          ? 'border-white bg-white text-black'
+                          : 'border-white/25 text-white/75 hover:border-white hover:bg-white hover:text-black'
+                      }`}
+                    >
+                      {r}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 画质选择：自动 + hls.js 报上来的每一档。 */}
+            {levelOpen && levels.length > 0 && (
+              <div className="border-t border-white/15 bg-black/80 px-3 py-2.5">
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const h = hlsRef.current
+                      if (h) h.currentLevel = -1
+                      setLevel(-1)
+                      setLevelOpen(false)
+                    }}
+                    className={`min-w-[2.75rem] border px-2 py-1 text-center text-xs transition ${
+                      level < 0
+                        ? 'border-white bg-white text-black'
+                        : 'border-white/25 text-white/75 hover:border-white hover:bg-white hover:text-black'
+                    }`}
+                  >
+                    {t('play.auto')}
+                  </button>
+                  {levels.map((l) => (
+                    <button
+                      key={l.i}
+                      type="button"
+                      onClick={() => {
+                        const h = hlsRef.current
+                        if (h) h.currentLevel = l.i
+                        setLevel(l.i)
+                        setLevelOpen(false)
+                      }}
+                      className={`min-w-[2.75rem] border px-2 py-1 text-center text-xs tabular-nums transition ${
+                        level === l.i
+                          ? 'border-white bg-white text-black'
+                          : 'border-white/25 text-white/75 hover:border-white hover:bg-white hover:text-black'
+                      }`}
+                    >
+                      {l.label}
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
@@ -955,19 +1388,49 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 bg-gradient-to-t from-black/90 to-black/50 px-3 py-2">
+            {/* 窄屏不留「更多」菜单，全部按钮平铺。上下集、倍速、画质、PiP 都做成图标，
+                跟播放键同一套 BTN，只是 px 收一档。360px 宽能容下全部 8 颗。 */}
+            <div className="flex items-center gap-1 bg-gradient-to-t from-black/90 to-black/50 px-1.5 py-2 sm:gap-2 sm:px-3">
+              {/* 上一集 / 下一集：换集是看剧时最频繁的动作，跟播放键并排放，视线不用移。 */}
+              {episodes.length > 1 && epIdx >= 0 && (
+                <button
+                  type="button"
+                  onClick={goPrev}
+                  disabled={!hasPrev}
+                  aria-label={t('play.prevEp')}
+                  title={hasPrev ? episodes[epIdx - 1]?.name : ''}
+                  className={`${BTN} px-1 sm:px-2 ${ON_DARK} disabled:cursor-not-allowed disabled:opacity-30`}
+                >
+                  <IconPrev />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={toggle}
                 aria-label={t(playing ? 'play.pause' : 'play.play')}
-                className={`${BTN} px-2.5 ${ON_DARK}`}
+                className={`${BTN} px-1.5 sm:px-2.5 ${ON_DARK}`}
               >
                 {playing ? <IconPause /> : <IconPlay />}
               </button>
 
-              <span className="shrink-0 text-xs tabular-nums text-white/70">
+              {episodes.length > 1 && epIdx >= 0 && (
+                <button
+                  type="button"
+                  onClick={goNext}
+                  disabled={!hasNext}
+                  aria-label={t('play.nextEp')}
+                  title={hasNext ? episodes[epIdx + 1]?.name : ''}
+                  className={`${BTN} px-1 sm:px-2 ${ON_DARK} disabled:cursor-not-allowed disabled:opacity-30`}
+                >
+                  <IconNext />
+                </button>
+              )}
+
+              <span className="shrink-0 text-[11px] tabular-nums text-white/70 sm:text-xs">
                 {fmtTime(current)}
-                <span className="text-white/35"> / {fmtTime(duration)}</span>
+                {/* 窄屏只报「看到哪儿」，不报总长 —— 总长全屏/宽屏再看，保住右边按钮不溢出 */}
+                <span className="hidden text-white/35 sm:inline"> / {fmtTime(duration)}</span>
               </span>
 
               <span className="flex-1" />
@@ -980,12 +1443,54 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
                   onClick={() => setPickOpen((v) => !v)}
                   aria-expanded={pickOpen}
                   aria-label={`${t('play.episodes')} ${epIdx + 1}/${episodes.length}`}
-                  className={`${BTN} px-2 ${ON_DARK}`}
+                  className={`${BTN} px-1 sm:px-2 ${ON_DARK}`}
                 >
                   <IconEpisodes />
-                  <span className="tabular-nums">
+                  {/* 窄屏省掉「3/24」那截数字，只留图标：数字在弹层里一样看得到 */}
+                  <span className="hidden tabular-nums sm:inline">
                     {epIdx + 1}/{episodes.length}
                   </span>
+                </button>
+              )}
+
+              {/* 倍速。窄屏也是图标，不再收进「更多」。 */}
+              <button
+                type="button"
+                onClick={() => setRateOpen((v) => !v)}
+                aria-expanded={rateOpen}
+                aria-label={t('play.rate')}
+                className={`${BTN} px-1 sm:px-2 ${ON_DARK}`}
+              >
+                {rate === 1 ? (
+                  <IconRate />
+                ) : (
+                  <span className="text-[11px] font-bold tabular-nums sm:text-xs">{rate}x</span>
+                )}
+              </button>
+
+              {/* 画质。只在多档流时才有意义，窄屏也是图标。 */}
+              {levels.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setLevelOpen((v) => !v)}
+                  aria-expanded={levelOpen}
+                  aria-label={t('play.quality')}
+                  className={`${BTN} px-1 sm:px-2 ${ON_DARK}`}
+                >
+                  <IconQuality />
+                </button>
+              )}
+
+              {/* PiP。支持才摆，窄屏也是图标。 */}
+              {pipSupported && (
+                <button
+                  type="button"
+                  onClick={togglePip}
+                  aria-label={t('play.pip')}
+                  aria-pressed={pip}
+                  className={`${BTN} px-1 sm:px-2 ${pip ? 'border-white bg-white text-black' : ON_DARK}`}
+                >
+                  <IconPip />
                 </button>
               )}
 
@@ -993,7 +1498,7 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
                 type="button"
                 onClick={toggleMute}
                 aria-label={t(muted ? 'play.unmute' : 'play.mute')}
-                className={`${BTN} px-2 ${ON_DARK}`}
+                className={`${BTN} px-1 sm:px-2 ${ON_DARK}`}
               >
                 <IconVolume muted={muted || volume === 0} />
               </button>
@@ -1019,7 +1524,7 @@ export default function VideoPlayer({ item, onClose, onSwitch }) {
                 type="button"
                 onClick={toggleFullscreen}
                 aria-label={t(fullscreen ? 'play.exitFullscreen' : 'play.enterFullscreen')}
-                className={`${BTN} px-2 ${ON_DARK}`}
+                className={`${BTN} px-1.5 sm:px-2 ${ON_DARK}`}
               >
                 <IconExpand exit={fullscreen} />
               </button>
