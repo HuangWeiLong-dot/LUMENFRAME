@@ -12,7 +12,7 @@ import { resolveTmdbTv, localizeShow, localizeSummaries } from './tvmeta.js'
 import { searchSubtitles, downloadSubtitle } from './subtitles.js'
 import sourcesRouter from './sources.js'
 
-const TMDB_API = 'https://api.themoviedb.org/3'
+const TMDB_API = process.env.TMDB_BASE || 'https://api.themoviedb.org/3'
 const TMDB_IMG = 'https://image.tmdb.org/t/p'
 
 // TMDB 剧集类型 ID（稳定），用于把 TVmaze 的 genre 字符串映射到 TMDB discover/tv 的 with_genres
