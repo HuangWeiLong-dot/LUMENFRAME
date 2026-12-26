@@ -787,6 +787,10 @@ const SHEET_PAD = 26
 const SHEET_GAP = 14
 const POSTER_MAX_ASPECT = 0.95
 
+export const SHEET_WEIGHT_MIN = 0.5
+export const SHEET_WEIGHT_MAX = 3.5
+const weightOf = (f) => Math.max(SHEET_WEIGHT_MIN, Math.min(SHEET_WEIGHT_MAX, Number(f?.weight) || 1))
+
 function computeSheetLayout(frames, w, h) {
   const list = (frames || []).filter((f) => f && f.img)
   const tiles = []
@@ -797,6 +801,9 @@ function computeSheetLayout(frames, w, h) {
   const H = h - pad * 2
   const aspectOf = (f) => (f.aspect > 0 ? f.aspect : 16 / 9)
   const isPoster = (f) => aspectOf(f) <= POSTER_MAX_ASPECT
+  const hasWeights = list.some((f) => weightOf(f) !== 1)
+  // 权重为 1 的海报仍锁 2:3 不裁切；被手动改过权重的海报/横图一起进入弹性分配（cover 填充各自盒子）
+  const isFixedPoster = (f) => isPoster(f) && weightOf(f) === 1
 
   // 单张：保持原始比例（海报 2:3 不裁切）居中放大到最大
   if (list.length === 1) {
@@ -823,74 +830,136 @@ function computeSheetLayout(frames, w, h) {
     return rows
   }
 
+  // 有自定义大小时的补充候选分行：保序最优 DP，使每行权重和尽量接近总权重/R（大块自然与更少的小块同行）
+  const splitRowsByWeight = (R) => {
+    const N = list.length
+    if (R > N || R < 1) return null
+    const ws = list.map((f) => weightOf(f))
+    const pw = [0]
+    for (const w of ws) pw.push(pw[pw.length - 1] + w)
+    const target = (pw[N] / R) || 1
+    const maxPerRow = Math.max(2, Math.ceil(N / R) * 2)
+    const segCost = (j, i) => {
+      const rw = pw[i] - pw[j]
+      const over = i - j - maxPerRow
+      return Math.pow((rw - target) / target, 2) + (over > 0 ? over * 0.35 : 0)
+    }
+    const dp = Array.from({ length: R + 1 }, () => new Array(N + 1).fill(Infinity))
+    const par = Array.from({ length: R + 1 }, () => new Array(N + 1).fill(-1))
+    dp[0][0] = 0
+    for (let r = 1; r <= R; r++) {
+      for (let i = r; i <= N - (R - r); i++) {
+        for (let j = r - 1; j < i; j++) {
+          if (dp[r - 1][j] === Infinity) continue
+          const c = dp[r - 1][j] + segCost(j, i)
+          if (c < dp[r][i] - 1e-9) { dp[r][i] = c; par[r][i] = j }
+        }
+      }
+    }
+    if (dp[R][N] === Infinity) return null
+    const rows = new Array(R)
+    let i = N
+    for (let r = R; r >= 1; r--) {
+      const j = par[r][i]
+      rows[r - 1] = list.slice(j, i)
+      i = j
+    }
+    return rows
+  }
+
   let best = null
   let fallback = null
   for (let R = 1; R <= list.length; R++) {
-    const infos = splitRows(R).map((chunk) => {
-      const n = chunk.length
-      let fixedSumA = 0
-      let flexSumA = 0
-      let nX = 0
-      chunk.forEach((f) => {
-        const a = aspectOf(f)
-        if (isPoster(f)) fixedSumA += a
-        else { flexSumA += a; nX += 1 }
-      })
-      const naturalH = (W - (n - 1) * gap) / (fixedSumA + flexSumA)
-      return { chunk, n, fixedSumA, flexSumA, nX, naturalH }
-    })
-    const anyFlex = infos.some((i) => i.nX > 0)
+    const partitions = [splitRows(R)]
+    if (hasWeights) {
+      const wp = splitRowsByWeight(R)
+      if (wp) {
+        const keyOf = (rows) => rows.map((r) => r.map((f) => f.index).join(',')).join('|')
+        if (keyOf(wp) !== keyOf(partitions[0])) partitions.push(wp)
+      }
+    }
 
-    if (anyFlex) {
-      // 纯海报行：行高由「海报按 2:3 铺满整行」唯一确定（不裁切）
-      const sumFixed = infos.reduce((s, i) => s + (i.nX === 0 ? i.naturalH : 0), 0)
-      const flexInfos = infos.filter((i) => i.nX > 0)
-      const sumNat = flexInfos.reduce((s, i) => s + i.naturalH, 0)
-      // 含横图的行：分摊剩余高度（按自然高度等比例，各横图裁切程度一致）
-      const Hf = H - (R - 1) * gap - sumFixed
-      if (Hf <= 0 || sumNat <= 0) continue
-      let cost = 0
-      let minLog = Infinity
-      let maxLog = -Infinity
-      let valid = true
-      const heights = new Map()
-      for (const i of flexInfos) {
-        const hr = (Hf * i.naturalH) / sumNat
-        const availX = W - (i.n - 1) * gap - hr * i.fixedSumA
-        if (hr <= 0 || availX <= 0) { valid = false; break }
-        const kX = availX / i.flexSumA // 横图铺满剩余宽度时的自然行高
-        const logRatio = Math.log(hr / kX)
-        cost += i.nX * Math.abs(logRatio)
-        if (logRatio < minLog) minLog = logRatio
-        if (logRatio > maxLog) maxLog = logRatio
-        heights.set(i, hr)
-      }
-      if (!valid) continue
-      cost += 4 * (maxLog - minLog)
-      if (!best || cost < best.cost - 1e-6) best = { cost, type: 'mixed', infos, heights }
-    } else {
-      // 全部是海报：每行按 2:3 铺满宽度得到自然行高；剩余高度只能放进行间距，
-      // 这样四边外边距仍保持一致（海报一张都不裁）。
-      const sumH = infos.reduce((s, i) => s + i.naturalH, 0) + (R - 1) * gap
-      const extra = H - sumH
-      if (R >= 2 && extra >= -0.5) {
-        const gapY = gap + Math.max(0, extra) / (R - 1)
-        if (gapY <= 140) {
-          const cost = 0.001 * gapY
-          if (!best || cost < best.cost) best = { cost, type: 'posters', infos, gapY }
+    for (const part of partitions) {
+      const infos = part.map((chunk) => {
+        const n = chunk.length
+        let fixedSumA = 0
+        let flexSumA = 0      // 加权后的横向分配权重和（决定行内谁分多宽）
+        let flexSumANat = 0   // 未加权的自然宽高比和（决定行的自然高度，不随权重塌缩）
+        let sumWt = 0
+        let nX = 0
+        chunk.forEach((f) => {
+          const a = aspectOf(f)
+          const w = weightOf(f)
+          sumWt += w
+          if (isFixedPoster(f)) fixedSumA += a
+          else { flexSumA += a * w; flexSumANat += a; nX += 1 }
+        })
+        const naturalH = (W - (n - 1) * gap) / (fixedSumA + flexSumANat)
+        // 行高权重：块被调大时所在行分到更多高度（平均权重越大行越高），1 时与原版完全一致
+        const effNat = naturalH * Math.pow(sumWt / n, 0.55)
+        return { chunk, n, fixedSumA, flexSumA, sumWt, nX, naturalH, effNat }
+      })
+      const anyFlex = infos.some((i) => i.nX > 0)
+
+      if (anyFlex) {
+        // 纯海报行：行高由「海报按 2:3 铺满整行」唯一确定（不裁切）
+        const sumFixed = infos.reduce((s, i) => s + (i.nX === 0 ? i.naturalH : 0), 0)
+        const flexInfos = infos.filter((i) => i.nX > 0)
+        const sumEff = flexInfos.reduce((s, i) => s + i.effNat, 0)
+        // 含横图的行：按 effNat（自然行高 × 行平均权重系数）分配剩余高度
+        const Hf = H - (R - 1) * gap - sumFixed
+        if (Hf <= 0 || sumEff <= 0) continue
+        let cost = 0
+        let minLog = Infinity
+        let maxLog = -Infinity
+        let valid = true
+        const heights = new Map()
+        for (const i of flexInfos) {
+          const hr = (Hf * i.effNat) / sumEff
+          const availX = W - (i.n - 1) * gap - hr * i.fixedSumA
+          if (hr <= 0 || availX <= 0) { valid = false; break }
+          const kX = availX / i.flexSumA
+          const logRatio = Math.log(hr / kX)
+          cost += i.nX * Math.abs(logRatio)
+          // 防止某一块权重过大把同行其它块压成细条：太窄/太矮的格子给平滑罚分
+          for (const f of i.chunk) {
+            if (isFixedPoster(f)) continue
+            const twK = kX * aspectOf(f) * weightOf(f)
+            if (twK < 160) cost += (160 - Math.max(0, twK)) / 40
+            if (hr < 120) cost += (120 - hr) / 40
+            if (twK < 40) { valid = false; break }
+          }
+          if (!valid) break
+          if (logRatio < minLog) minLog = logRatio
+          if (logRatio > maxLog) maxLog = logRatio
+          heights.set(i, hr)
         }
-      }
-      // 兜底：无法同时等边距时，整块按原比例缩小并居中（海报依旧 2:3 不裁切）
-      const scale = Math.min(1, H / Math.max(1, sumH))
-      const blockH = sumH * scale
-      const score = Math.abs(blockH - H) / H + Math.abs(W * scale - W) / W
-      if (!fallback || score < fallback.score) {
-        fallback = { score, infos, scale, blockH }
+        if (!valid) continue
+        cost += 4 * (maxLog - minLog)
+        if (!best || cost < best.cost - 1e-6) best = { cost, type: 'mixed', infos, heights }
+      } else {
+        // 全部是未改权重的海报：每行按 2:3 铺满宽度得到自然行高；剩余高度放进行间距
+        const sumH = infos.reduce((s, i) => s + i.naturalH, 0) + (R - 1) * gap
+        const extra = H - sumH
+        if (R >= 2 && extra >= -0.5) {
+          const gapY = gap + Math.max(0, extra) / (R - 1)
+          if (gapY <= 140) {
+            const cost = 0.001 * gapY
+            if (!best || cost < best.cost) best = { cost, type: 'posters', infos, gapY }
+          }
+        }
+        const scale = Math.min(1, H / Math.max(1, sumH))
+        const blockH = sumH * scale
+        const score = Math.abs(blockH - H) / H + Math.abs(W * scale - W) / W
+        if (!fallback || score < fallback.score) {
+          fallback = { score, infos, scale, blockH }
+        }
       }
     }
   }
 
   if (!best) {
+    if (!fallback) return tiles
     const { infos, scale, blockH } = fallback
     const g = gap * scale
     const x0 = (w - W * scale) / 2
@@ -936,7 +1005,7 @@ function computeSheetLayout(frames, w, h) {
     } else {
       const availX = W - (info.n - 1) * gap - hr * info.fixedSumA
       info.chunk.forEach((f) => {
-        const tw = isPoster(f) ? hr * aspectOf(f) : (availX * aspectOf(f)) / info.flexSumA
+        const tw = isFixedPoster(f) ? hr * aspectOf(f) : (availX * aspectOf(f) * weightOf(f)) / info.flexSumA
         tiles.push({ f, x, y, w: tw, h: hr, slotIndex: f.index })
         x += tw + gap
       })
@@ -1084,36 +1153,44 @@ function drawNoteCard(ctx, { w, h, bgImg, title, yearText, note, dateText, dateL
   }
   ctx.restore()
 
-  // 手记短评：居中，字号自适应（最大 46），最多 5 行
+  // 手记短评（上限 400 字）：短句大字号居中；长文自动逐级缩字号、放开行数，
+  // 在日期上方整块区域内完整排下，不截省略号；超过 5 行长段落改为左对齐居中栏，长文更易读。
   const noteText = String(note || '').trim()
-  const noteTop = baseline + 86
+  const noteTop = baseline + 72
   const dateY = h - 148
   if (noteText) {
-    const nMaxW = w - 220
+    const nMaxW = w - 200
     const availTop = noteTop
-    const availBottom = dateY - 56
+    const availBottom = dateY - 48
+    const availH = availBottom - availTop
     let chosen = null
-    for (const size of [46, 42, 38, 34, 30, 28, 26, 24]) {
+    for (const size of [46, 42, 38, 34, 30, 28, 26, 24, 22, 20, 18, 16]) {
       ctx.font = `400 ${size}px ${FONT}`
-      const m = wrapText(ctx, noteText, nMaxW, size, 1.55, 5, true)
+      const lhRatio = size >= 30 ? 1.5 : 1.42
+      const lineH = size * lhRatio
+      const maxLines = Math.max(3, Math.floor(availH / lineH))
+      const m = wrapText(ctx, noteText, nMaxW, size, lhRatio, maxLines, true)
       if (!m.lines.length) continue
       const truncated = m.lines[m.lines.length - 1].endsWith('…')
       chosen = { size, ...m }
-      if (!truncated && m.lines.length * m.lineHeight <= availBottom - availTop) break
+      if (!truncated && m.height <= availH) break
     }
     if (chosen) {
       const blockH = chosen.lines.length * chosen.lineHeight
-      let ny = Math.round(availTop + Math.max(0, (availBottom - availTop - blockH) * 0.3))
+      let ny = Math.round(availTop + Math.max(0, (availBottom - availTop - blockH) * (chosen.lines.length > 5 ? 0.42 : 0.3)))
       ctx.save()
-      ctx.textAlign = 'center'
       ctx.textBaseline = 'top'
       ctx.fillStyle = paper(0.9)
       ctx.shadowColor = 'rgba(0,0,0,0.55)'
       ctx.shadowBlur = 16
       ctx.shadowOffsetY = 2
       ctx.font = `400 ${chosen.size}px ${FONT}`
+      const longPara = chosen.lines.length > 5
+      const colW = Math.min(nMaxW, Math.max(...chosen.lines.map((l) => ctx.measureText(l).width)))
+      ctx.textAlign = longPara ? 'left' : 'center'
+      const tx = longPara ? Math.round((w - colW) / 2) : w / 2
       for (const l of chosen.lines) {
-        ctx.fillText(l, w / 2, ny)
+        ctx.fillText(l, tx, ny)
         ny += chosen.lineHeight
       }
       ctx.restore()
@@ -1180,6 +1257,8 @@ export function useShareCard({ movie, ratings, posterSrc, cardImage, myRating = 
   const healRef = useRef('')
   // 接触印样当前画面的格子布局（画布坐标）：预览里直接拖拽排序时的命中检测用
   const sheetLayoutRef = useRef([])
+  // 同一份布局的 React state 版本：让预览里的选中框与缩放手柄随每次重排响应式更新
+  const [sheetTiles, setSheetTiles] = useState([])
 
   const render = useCallback(async () => {
     const canvas = canvasRef.current
@@ -1233,7 +1312,7 @@ export function useShareCard({ movie, ratings, posterSrc, cardImage, myRating = 
           frameResolvers.push(async () => {
             for (const c of cand) {
               const img = await loadImage(c)
-              if (img) return { img, aspect: img.naturalWidth / img.naturalHeight, index, src: c }
+              if (img) return { img, aspect: img.naturalWidth / img.naturalHeight, index, src: c, weight: slot.weight || 1 }
             }
             return null
           })
@@ -1304,7 +1383,7 @@ export function useShareCard({ movie, ratings, posterSrc, cardImage, myRating = 
         w,
         h,
         frames,
-        onLayout: (tiles) => { sheetLayoutRef.current = tiles },
+        onLayout: (tiles) => { sheetLayoutRef.current = tiles; setSheetTiles(tiles) },
       })
     } else if (variant === 'note') {
       const journalNote = String(journal?.note || '').trim()
@@ -1378,7 +1457,7 @@ export function useShareCard({ movie, ratings, posterSrc, cardImage, myRating = 
     }
   }, [t])
 
-  return { canvasRef, status, busy, download, copyImage, sheetLayoutRef }
+  return { canvasRef, status, busy, download, copyImage, sheetLayoutRef, sheetTiles }
 }
 
 // 分享模式左栏左侧：实时预览（裸露卡片本身，不加底板/遮罩；预览与导出同一块 canvas）
@@ -1399,26 +1478,70 @@ export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev
   const isSheet = variantKey === 'sheet'
   const arrowCls = 'absolute top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center border border-paper/20 bg-ink/40 text-paper/60 transition hover:border-paper hover:bg-paper/10 hover:text-paper'
 
-  // 接触印样：直接在预览画布上拖动格子排序；单击某一格 → 在下方打开该格替换面板
+  // 接触印样：拖动格子内部 = 排序；单击格子 = 选中（打开替换 + 大小面板）；拖选中格右下角手柄 = 单独缩放该格、其余自适应
   const [drag, setDrag] = useState(null)
   const dragRef = useRef(null)
+  const [hoverHandle, setHoverHandle] = useState(false)
+  const [box, setBox] = useState(null)
+  const wrapRef = useRef(null)
+  const rafRef = useRef(0)
+  const pendingWeightRef = useRef(null)
+
+  useEffect(() => () => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current)
+  }, [])
+
+  // 精确测量画布内实际绘制区域相对外层定位盒的偏移与缩放（兼容 max-w-full / object-contain）
+  useEffect(() => {
+    const canvas = share.canvasRef.current
+    if (!canvas) return undefined
+    const measure = () => {
+      const wrap = wrapRef.current
+      if (!wrap || !canvas.width || !canvas.height) return
+      const rect = canvas.getBoundingClientRect()
+      const wrect = wrap.getBoundingClientRect()
+      if (!rect.width || !rect.height) return
+      const s = Math.min(rect.width / canvas.width, rect.height / canvas.height)
+      const left = rect.left - wrect.left + (rect.width - canvas.width * s) / 2
+      const top = rect.top - wrect.top + (rect.height - canvas.height * s) / 2
+      setBox((prev) => (prev && Math.abs(prev.s - s) < 1e-4 && Math.abs(prev.left - left) < 0.2 && Math.abs(prev.top - top) < 0.2
+        ? prev
+        : { s, left, top }))
+    }
+    measure()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    ro?.observe(canvas)
+    if (wrapRef.current) ro?.observe(wrapRef.current)
+    window.addEventListener('resize', measure)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [variantKey, share.canvasRef])
+
+  const tiles = (share.sheetTiles?.length ? share.sheetTiles : (share.sheetLayoutRef?.current || []))
 
   const canvasPoint = (clientX, clientY) => {
     const canvas = share.canvasRef.current
     if (!canvas) return null
     const rect = canvas.getBoundingClientRect()
     if (!rect.width || !rect.height) return null
-    const scale = rect.width / canvas.width
+    const scale = box ? box.s : rect.width / canvas.width
+    const ox = box && wrapRef.current ? box.left : 0
+    const oy = box && wrapRef.current ? box.top : 0
+    const originLeft = rect.left + ox
+    const originTop = rect.top + oy
     return {
-      x: (clientX - rect.left) / scale,
-      y: (clientY - rect.top) / scale,
+      x: (clientX - originLeft) / scale,
+      y: (clientY - originTop) / scale,
       cssX: clientX - rect.left,
       cssY: clientY - rect.top,
+      ox,
+      oy,
       scale,
     }
   }
   const tileAt = (pt) => {
-    const tiles = share.sheetLayoutRef?.current || []
     for (const tile of tiles) {
       if (pt.x >= tile.x && pt.x <= tile.x + tile.w && pt.y >= tile.y && pt.y <= tile.y + tile.h) return tile
     }
@@ -1433,32 +1556,98 @@ export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev
     }
     return best
   }
+
+  const selectedTile = isSheet && deck && deck.picking != null
+    ? tiles.find((t) => t.slotIndex === deck.picking) || null
+    : null
+  const HANDLE_R_CSS = 17
+  const nearHandle = (pt, t, touch = false) => {
+    const r = (touch ? HANDLE_R_CSS + 8 : HANDLE_R_CSS) / (pt.scale || 1)
+    return Math.abs(pt.x - (t.x + t.w)) <= r && Math.abs(pt.y - (t.y + t.h)) <= r
+  }
+  const slotWeight = (idx) => deck?.slots?.[idx]?.weight || 1
+
+  const scheduleWeight = (idx, w) => {
+    pendingWeightRef.current = { idx, w }
+    if (rafRef.current) return
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0
+      const p = pendingWeightRef.current
+      pendingWeightRef.current = null
+      if (p) deck?.setSlotWeight?.(p.idx, p.w)
+    })
+  }
+
   const onPointerDown = (e) => {
     if (!isSheet || !deck) return
     if (e.pointerType === 'mouse' && e.button !== 0) return
     const pt = canvasPoint(e.clientX, e.clientY)
     if (!pt) return
-    const tile = tileAt(pt)
+    // 优先命中当前选中格的右下角缩放手柄
+    const hitSel = selectedTile && nearHandle(pt, selectedTile, e.pointerType === 'touch') ? selectedTile : null
+    const tile = hitSel || tileAt(pt)
     if (!tile) return
     e.preventDefault()
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* 无指针捕获时仍可用 */ }
-    const state = {
-      fromSlot: tile.slotIndex,
-      overSlot: tile.slotIndex,
-      startX: e.clientX,
-      startY: e.clientY,
-      moved: false,
-      tile,
-      pt,
+    let state
+    if (hitSel) {
+      const sw = slotWeight(hitSel.slotIndex)
+      state = {
+        mode: 'resize',
+        fromSlot: hitSel.slotIndex,
+        overSlot: hitSel.slotIndex,
+        startX: e.clientX,
+        startY: e.clientY,
+        startPtX: pt.x,
+        startPtY: pt.y,
+        origW: hitSel.w,
+        origH: hitSel.h,
+        startWeight: sw,
+        liveWeight: sw,
+        moved: true,
+        tile: hitSel,
+        pt,
+      }
+    } else {
+      state = {
+        mode: 'reorder',
+        fromSlot: tile.slotIndex,
+        overSlot: tile.slotIndex,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+        tile,
+        pt,
+      }
     }
     dragRef.current = state
     setDrag({ ...state })
   }
   const onPointerMove = (e) => {
     const cur = dragRef.current
-    if (!cur) return
     const pt = canvasPoint(e.clientX, e.clientY)
     if (!pt) return
+    if (!cur) {
+      if (isSheet && selectedTile) {
+        const nh = nearHandle(pt, selectedTile)
+        if (nh !== hoverHandle) setHoverHandle(nh)
+      } else if (hoverHandle) {
+        setHoverHandle(false)
+      }
+      return
+    }
+    if (cur.mode === 'resize') {
+      // 用水平/垂直缩放比的几何平均，斜拉右下角时大小变化最直观；其余格子随之自适应重排
+      const fx = (cur.origW + (pt.x - cur.startPtX)) / cur.origW
+      const fy = (cur.origH + (pt.y - cur.startPtY)) / cur.origH
+      const factor = Math.sqrt(Math.max(0.04, fx * fy))
+      const nextW = Math.round(Math.max(SHEET_WEIGHT_MIN, Math.min(SHEET_WEIGHT_MAX, cur.startWeight * factor)) * 100) / 100
+      cur.liveWeight = nextW
+      cur.pt = pt
+      scheduleWeight(cur.fromSlot, nextW)
+      setDrag({ ...cur })
+      return
+    }
     if (Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY) > 5) cur.moved = true
     const tile = tileAt(pt)
     if (tile) cur.overSlot = tile.slotIndex
@@ -1469,10 +1658,18 @@ export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev
     const cur = dragRef.current
     dragRef.current = null
     setDrag(null)
-    if (!cur) return
+    setHoverHandle(false)
+    if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0 }
     if (e?.currentTarget?.hasPointerCapture?.(e.pointerId)) {
       try { e.currentTarget.releasePointerCapture(e.pointerId) } catch { /* ignore */ }
     }
+    if (!cur) return
+    if (cur.mode === 'resize') {
+      if (!cancelled) deck?.setSlotWeight?.(cur.fromSlot, cur.liveWeight)
+      pendingWeightRef.current = null
+      return
+    }
+    pendingWeightRef.current = null
     if (cancelled) return
     if (!cur.moved) {
       deck?.setPicking?.((p) => (p === cur.fromSlot ? null : cur.fromSlot))
@@ -1482,20 +1679,21 @@ export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev
   }
 
   // 拖动时的覆盖层：目标格描边 + 跟随指针的缩小拖影（坐标都在画布自身盒模型内）
+  const ox = drag?.pt?.ox || 0
+  const oy = drag?.pt?.oy || 0
   let overRect = null
-  if (drag?.pt && isSheet) {
-    const tiles = share.sheetLayoutRef?.current || []
+  if (drag?.pt && isSheet && drag.mode !== 'resize') {
     const tgt = tiles.find((tile) => tile.slotIndex === drag.overSlot)
     if (tgt) {
       overRect = {
-        left: tgt.x * drag.pt.scale,
-        top: tgt.y * drag.pt.scale,
+        left: ox + tgt.x * drag.pt.scale,
+        top: oy + tgt.y * drag.pt.scale,
         width: tgt.w * drag.pt.scale,
         height: tgt.h * drag.pt.scale,
       }
     }
   }
-  const ghost = drag?.moved && drag.tile?.src && drag.pt
+  const ghost = drag?.mode !== 'resize' && drag?.moved && drag.tile?.src && drag.pt
     ? {
         src: drag.tile.src,
         width: drag.tile.w * drag.pt.scale * 0.82,
@@ -1504,6 +1702,16 @@ export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev
         top: drag.pt.cssY - (drag.tile.h * drag.pt.scale * 0.82) / 2,
       }
     : null
+
+  // 选中格高亮框 + 右下角缩放手柄（缩放过程中跟随最新排布实时更新位置）
+  const liveSel = drag?.mode === 'resize'
+    ? tiles.find((t) => t.slotIndex === drag.fromSlot) || selectedTile
+    : selectedTile
+  const selCss = liveSel && box
+    ? { left: box.left + liveSel.x * box.s, top: box.top + liveSel.y * box.s, width: liveSel.w * box.s, height: liveSel.h * box.s }
+    : null
+  const dispWeight = drag?.mode === 'resize' ? drag.liveWeight : (liveSel ? slotWeight(liveSel.slotIndex) : 1)
+  const showWeightTag = liveSel && (Math.abs(dispWeight - 1) > 0.001 || drag?.mode === 'resize')
 
   return (
     <div className="flex w-full flex-col">
@@ -1526,7 +1734,7 @@ export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev
             <NavArrow dir="left" />
           </button>
         )}
-        <div className="relative inline-flex max-w-full">
+        <div ref={wrapRef} className="relative inline-flex max-w-full">
           <canvas
             ref={share.canvasRef}
             aria-label={t('share.preview')}
@@ -1534,15 +1742,35 @@ export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev
             onPointerMove={isSheet ? onPointerMove : undefined}
             onPointerUp={isSheet ? finishDrag : undefined}
             onPointerCancel={isSheet ? (e) => finishDrag(e, true) : undefined}
-            style={{ opacity: share.busy ? 0.5 : 1 }}
+            onPointerLeave={() => { if (!dragRef.current && hoverHandle) setHoverHandle(false) }}
+            style={{ opacity: share.busy && !drag ? 0.5 : 1 }}
             className={`block max-w-full transition-opacity duration-200 ${
               isWide
                 ? 'h-auto w-full'
                 : 'h-[40svh] w-auto object-contain lg:h-[50svh]'
             } ${isSheet ? 'touch-none select-none' : ''} ${
-              isSheet ? (drag?.moved ? 'cursor-grabbing' : 'cursor-grab') : ''
+              isSheet
+                ? (drag?.mode === 'resize' || hoverHandle ? 'cursor-nwse-resize' : drag?.moved ? 'cursor-grabbing' : 'cursor-grab')
+                : ''
             }`}
           />
+          {selCss && (
+            <div
+              className="pointer-events-none absolute z-20 border border-paper/90 shadow-[0_0_0_1px_rgba(20,19,16,0.65)]"
+              style={{ left: selCss.left, top: selCss.top, width: selCss.width, height: selCss.height }}
+            >
+              {showWeightTag && (
+                <span className="absolute -top-5 left-0 bg-paper px-1.5 py-0.5 text-[10px] font-medium tabular-nums leading-none text-ink">
+                  {Number(dispWeight.toFixed(2))}×
+                </span>
+              )}
+              <span
+                className={`absolute -bottom-2 -right-2 block h-3.5 w-3.5 border-2 bg-paper transition ${
+                  drag?.mode === 'resize' || hoverHandle ? 'scale-125 border-ink' : 'border-ink/85'
+                }`}
+              />
+            </div>
+          )}
           {overRect && (
             <div
               className={`pointer-events-none absolute z-20 border-2 ${
@@ -1772,7 +2000,7 @@ export function useMyJournal(movie) {
     })
   }, [filmKey])
 
-  const setNote = useCallback((note) => save({ note: String(note || '').slice(0, 180) }), [save])
+  const setNote = useCallback((note) => save({ note: String(note || '').slice(0, 400) }), [save])
   const setDate = useCallback((date) => save({ date: String(date || '') }), [save])
 
   return { note: entry.note, date: entry.date, setNote, setDate }
@@ -1800,12 +2028,12 @@ export function ShareJournal({ journal }) {
         value={note}
         onChange={(e) => setNote(e.target.value)}
         placeholder={t('share.note.placeholder')}
-        maxLength={180}
-        rows={3}
-        className="mt-3 w-full resize-none border border-paper/15 bg-transparent px-3 py-2.5 text-[13px] leading-relaxed text-paper/90 outline-none transition placeholder:text-paper/30 focus:border-paper/60"
+        maxLength={400}
+        rows={4}
+        className="mt-3 max-h-64 min-h-24 w-full resize-y border border-paper/15 bg-transparent px-3 py-2.5 text-[13px] leading-relaxed text-paper/90 outline-none transition placeholder:text-paper/30 focus:border-paper/60"
       />
       <div className="mt-1 flex justify-end text-[10px] tabular-nums text-paper/30">
-        {note.length} / 180
+        {note.length} / 400
       </div>
     </aside>
   )
@@ -1888,11 +2116,12 @@ export function useSheetDeck({ movie, cardImage, backdrops = [] }) {
 
   const replaceSlot = useCallback((index, option) => {
     touched()
-    setSlots((prev) => prev.map((s, i) => (i === index ? { ...option, id: s.id } : s)))
+    setSlots((prev) => prev.map((s, i) => (i === index ? { ...option, id: s.id, weight: s.weight || 1 } : s)))
   }, [])
 
   const removeSlot = useCallback((index) => {
     touched()
+    setPicking((p) => (p === index ? null : p != null && p > index ? p - 1 : p))
     setSlots((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== index) : prev))
   }, [])
 
@@ -1905,6 +2134,17 @@ export function useSheetDeck({ movie, cardImage, backdrops = [] }) {
       next.splice(to, 0, moved)
       return next
     })
+  }, [])
+
+  const setSlotWeight = useCallback((index, weight) => {
+    touched()
+    const wt = Math.round(Math.max(SHEET_WEIGHT_MIN, Math.min(SHEET_WEIGHT_MAX, Number(weight) || 1)) * 100) / 100
+    setSlots((prev) => prev.map((s, i) => (i === index ? { ...s, weight: wt } : s)))
+  }, [])
+
+  const resetWeights = useCallback(() => {
+    touched()
+    setSlots((prev) => prev.map((s) => ({ ...s, weight: 1 })))
   }, [])
 
   const visible = useMemo(() => slots.slice(0, count), [slots, count])
@@ -1921,7 +2161,9 @@ export function useSheetDeck({ movie, cardImage, backdrops = [] }) {
     replaceSlot,
     removeSlot,
     reorderSlots,
-  }), [visible, count, maxCount, options, picking, chooseCount, replaceSlot, removeSlot, reorderSlots])
+    setSlotWeight,
+    resetWeights,
+  }), [visible, count, maxCount, options, picking, chooseCount, replaceSlot, removeSlot, reorderSlots, setSlotWeight, resetWeights])
 }
 
 export function ShareSheetDeck({ deck, cardImage, posterSrc }) {
@@ -1941,6 +2183,10 @@ export function ShareSheetDeck({ deck, cardImage, posterSrc }) {
   }
   const sourceLabel = (s) => t(`share.sheet.source.${s.source === 'card' ? 'still' : s.source}`)
   const countList = Array.from({ length: deck.maxCount }, (_, i) => i + 1)
+  const fmtW = (w) => `${Number((Number(w) || 1).toFixed(2))}×`
+  const activeSlot = picking != null ? slots[picking] : null
+  const activeW = activeSlot ? (activeSlot.weight || 1) : 1
+  const hasCustomW = slots.some((s) => (s.weight || 1) !== 1)
 
   return (
     <aside className="w-full min-w-0" aria-label={t('share.sheet.title')}>
@@ -1974,11 +2220,64 @@ export function ShareSheetDeck({ deck, cardImage, posterSrc }) {
           })}
         </div>
       </div>
-      <p className={`mt-2 text-[10px] tracking-[0.06em] ${picking != null ? 'text-paper/70' : 'text-paper/35'}`}>
+      <p className={`mt-2 text-[10px] leading-relaxed tracking-[0.06em] ${picking != null ? 'text-paper/70' : 'text-paper/35'}`}>
         {picking != null
           ? `${t('share.sheet.pickRight')} · ${String(picking + 1).padStart(2, '0')}`
           : t('share.sheet.tip')}
       </p>
+
+      {activeSlot && (
+        <div className="mt-2.5 border border-paper/15 bg-paper/[0.03] px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] uppercase tracking-[0.22em] text-paper/50">
+              {t('share.sheet.size')} · {String(picking + 1).padStart(2, '0')}
+            </span>
+            <span className="text-[11px] tabular-nums text-paper">{fmtW(activeW)}</span>
+          </div>
+          <input
+            type="range"
+            min={SHEET_WEIGHT_MIN}
+            max={SHEET_WEIGHT_MAX}
+            step="0.05"
+            value={activeW}
+            aria-label={t('share.sheet.size')}
+            onChange={(e) => deck.setSlotWeight(picking, Number(e.target.value))}
+            style={{ accentColor: '#f2eee4' }}
+            className="mt-2 h-1.5 w-full cursor-pointer"
+          />
+          <div className="mt-2 flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1">
+              {[0.5, 1, 1.5, 2, 3].map((p) => {
+                const on = Math.abs(activeW - p) < 0.026
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => deck.setSlotWeight(picking, p)}
+                    className={`h-6 border px-2 text-[10px] tabular-nums transition ${
+                      on
+                        ? 'border-paper bg-paper text-ink'
+                        : 'border-paper/20 text-paper/65 hover:border-paper/60 hover:text-paper'
+                    }`}
+                  >
+                    {p}×
+                  </button>
+                )
+              })}
+            </div>
+            {hasCustomW && (
+              <button
+                type="button"
+                onClick={deck.resetWeights}
+                className="text-[10px] tracking-[0.08em] text-paper/45 underline-offset-4 transition hover:text-paper hover:underline"
+              >
+                {t('share.sheet.resetSize')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="lf-scroll-y mt-3 grid max-h-[54svh] grid-cols-4 gap-2 overflow-y-auto pr-1">
         {slots.map((s, i) => {
@@ -2012,6 +2311,11 @@ export function ShareSheetDeck({ deck, cardImage, posterSrc }) {
               <span className="pointer-events-none absolute bottom-1.5 left-1.5 bg-ink/75 px-1 py-0.5 text-[8px] uppercase tracking-[0.14em] text-paper/65">
                 {sourceLabel(s)}
               </span>
+              {(s.weight || 1) !== 1 && (
+                <span className="pointer-events-none absolute bottom-1.5 right-1.5 bg-paper px-1 py-0.5 text-[9px] font-medium tabular-nums leading-none text-ink">
+                  {fmtW(s.weight || 1)}
+                </span>
+              )}
               {slots.length > 1 && (
                 <button
                   type="button"
