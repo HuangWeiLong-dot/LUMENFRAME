@@ -341,15 +341,23 @@ app.get('/api/movie/:id', async (req, res) => {
       { role: 'music', jobs: ['Original Music Composer'], limit: 1 },
       { role: 'editor', jobs: ['Editor'], limit: 1 },
     ]
-    const crewUsed = new Set()
+    // 同一个人只出现一格，但多重身份全部合并进 roles（如导演兼编剧 → ['director','writer']），
+    // 不再用 crewUsed 把后续身份丢掉；补挂已有条目时不占用该职位的限名额。
     const keyCrew = []
+    const crewIndexById = new Map()
     for (const spec of keyCrewSpecs) {
       let taken = 0
       for (const p of crew) {
         if (taken >= spec.limit) break
-        if (!p.id || !p.name || crewUsed.has(p.id) || !spec.jobs.includes(p.job)) continue
-        crewUsed.add(p.id)
-        keyCrew.push({ id: p.id, name: p.name, role: spec.role, job: p.job, profile_path: p.profile_path || null })
+        if (!p.id || !p.name || !spec.jobs.includes(p.job)) continue
+        const existingIdx = crewIndexById.get(p.id)
+        if (existingIdx != null) {
+          const entry = keyCrew[existingIdx]
+          if (!entry.roles.includes(spec.role)) entry.roles.push(spec.role)
+          continue
+        }
+        crewIndexById.set(p.id, keyCrew.length)
+        keyCrew.push({ id: p.id, name: p.name, role: spec.role, roles: [spec.role], job: p.job, profile_path: p.profile_path || null })
         taken += 1
       }
     }

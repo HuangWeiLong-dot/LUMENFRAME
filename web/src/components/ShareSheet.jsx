@@ -298,16 +298,23 @@ function personPhoto(p) {
 }
 
 // 通用：按宽度约束逐级缩小字号/字距，让单行 tracked 文本不溢出
-function fitTracked(ctx, text, maxWidth, startSize, startSpacing, weight = 500) {
+function fitTracked(ctx, text, maxWidth, startSize, startSpacing, weight = 500, minSize = 16) {
   let size = startSize
   let spacing = startSpacing
+  const minSpacing = minSize < 16 ? 1 : 2
   ctx.font = `${weight} ${size}px ${FONT}`
-  while (size > 16 && measureTracked(ctx, text, spacing) > maxWidth) {
+  while (size > minSize && measureTracked(ctx, text, spacing) > maxWidth) {
     size -= 2
-    spacing = Math.max(2, spacing - 0.5)
+    spacing = Math.max(minSpacing, spacing - 0.5)
     ctx.font = `${weight} ${size}px ${FONT}`
   }
   return { size, spacing }
+}
+
+// 主创职位标签：同一人有多重身份（如导演兼编剧）时用 · 连起来，按当前语言翻译并转大写
+function crewRoleLabel(p, t) {
+  const list = Array.isArray(p.roles) && p.roles.length ? p.roles : (p.role ? [p.role] : [])
+  return list.map((r) => String(t(`share.credit.${r}`) || r).toUpperCase()).join(' · ')
 }
 
 function drawCenteredTracked(ctx, text, cx, y, { size, spacing, weight = 500, color = paper(0.8) }) {
@@ -321,8 +328,13 @@ function drawCenteredTracked(ctx, text, cx, y, { size, spacing, weight = 500, co
 // 下方居中片名 · 年份（宽字距小字），卡片无任何水印/标语。
 // 字形用注册后的 Anton 直接 fillText + destination-in 合成（与页眉同字体、同字宽比例）。
 function drawHeaderCard(ctx, { w, h, bgImg, title, year }) {
-  // 透明底：不铺任何背景，只画字标（镂空透图）与片名/年份文字
+  // 纯黑实底：导出后不再是透明背景（避免在白色聊天/相册底上看不清），画布尺寸与比例保持原样
+  ctx.save()
+  ctx.globalCompositeOperation = 'source-over'
   ctx.clearRect(0, 0, w, h)
+  ctx.fillStyle = '#000000'
+  ctx.fillRect(0, 0, w, h)
+  ctx.restore()
 
   const mw = w - 96
   const scale = mw / WORD_W
@@ -541,7 +553,7 @@ function drawCreditsCard(ctx, { movie, w, h, bgImg, photoMap, t }) {
   // 两组无头像文字区各自成块：主创带职位前缀，演员只列姓名
   const crewNoteLines = crewNo.length
     ? layoutNoteLines(ctx, crewNo.slice(0, 8).map((p) => ({
-        role: String(t(`share.credit.${p.role}`) || p.role).toUpperCase(),
+        role: crewRoleLabel(p, t),
         name: p.name,
       })), pw)
     : []
@@ -607,9 +619,9 @@ function drawCreditsCard(ctx, { movie, w, h, bgImg, photoMap, t }) {
       ctx.save()
       ctx.textAlign = 'left'
       ctx.textBaseline = 'middle'
-      // 职位小字（同一职位允许多位：两位导演各占一格，都标 DIRECTOR）
-      const roleText = String(t(`share.credit.${p.role}`) || p.role).toUpperCase()
-      const rf = fitTracked(ctx, roleText, textW, 20, 3.5, 600)
+      // 职位小字（同一职位允许多位；一人多职如导演兼编剧合并显示为 DIRECTOR · WRITER）
+      const roleText = crewRoleLabel(p, t)
+      const rf = fitTracked(ctx, roleText, textW, 20, 3.5, 600, 13)
       ctx.fillStyle = paper(0.46)
       ctx.font = `600 ${rf.size}px ${FONT}`
       drawTracked(ctx, roleText, tx, midY - 23, rf.spacing)

@@ -110,17 +110,24 @@ export async function getShow(id) {
     { role: 'music', types: ['Composer', 'Original Music Composer', 'Music'], limit: 1 },
     { role: 'editor', types: ['Editor', 'Film Editing'], limit: 1 },
   ]
-  const crewUsed = new Set()
+  // 同一人多重身份合并进 roles（如 Creator + Writer），只占一格、不丢身份
   const keyCrew = []
+  const crewIndexById = new Map()
   for (const spec of keyCrewSpecs) {
     let taken = 0
     for (const c of rawCrew) {
       if (taken >= spec.limit) break
       const p = c.person
-      if (!p?.id || !p.name || crewUsed.has(p.id) || !spec.types.includes(c.type)) continue
-      crewUsed.add(p.id)
+      if (!p?.id || !p.name || !spec.types.includes(c.type)) continue
+      const existingIdx = crewIndexById.get(p.id)
+      if (existingIdx != null) {
+        const entry = keyCrew[existingIdx]
+        if (!entry.roles.includes(spec.role)) entry.roles.push(spec.role)
+        continue
+      }
+      crewIndexById.set(p.id, keyCrew.length)
       keyCrew.push({
-        id: p.id, name: p.name, role: spec.role, job: c.type,
+        id: p.id, name: p.name, role: spec.role, roles: [spec.role], job: c.type,
         image: p.image?.medium || p.image?.original || null,
       })
       taken += 1
