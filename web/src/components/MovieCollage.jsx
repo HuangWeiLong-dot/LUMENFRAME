@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTrending } from '../hooks/useTrending'
 import { posterUrl } from '../api'
-import StatusBadge from './StatusBadge'
 import NavLink from './NavLink'
 import { titleUrl } from '../routes'
 import { useI18n } from '../i18n'
@@ -200,7 +199,6 @@ export default function MovieCollage() {
                     crossOrigin="anonymous"
                     className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-105"
                   />
-                  <StatusBadge kind={m.kind || 'movie'} id={m.id} size="md" />
                   {/* 悬浮片名条 */}
                   <span
                     className="pointer-events-none absolute inset-x-0 bottom-0 p-2 pt-8 text-xs font-medium leading-tight text-white opacity-0 transition duration-200 group-hover:opacity-100"

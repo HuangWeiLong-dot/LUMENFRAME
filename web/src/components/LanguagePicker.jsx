@@ -47,9 +47,12 @@ export default function LanguagePicker() {
       onClick={() => choose(recommended)}
       className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
     >
+      {/* 宽度：≥sm 并排两列时，每张卡片的内容区要能容下「ENGLISH + RECOMMENDED」整行（约 187px），
+          30rem 时内容区只有 167px，角标会顶到按钮右边框上（获得焦点时黑边直接盖住角标）。
+          34rem 留出约 12px 余量；手机仍是 30rem 单列，空间充足。 */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[30rem] border border-zinc-200 bg-white shadow-2xl"
+        className="w-full max-w-[30rem] border border-zinc-200 bg-white shadow-2xl sm:max-w-[34rem]"
       >
         {/* 标题区 */}
         <div className="border-b border-zinc-200 px-5 py-5 sm:px-7 sm:py-6">
@@ -79,8 +82,8 @@ export default function LanguagePicker() {
                 className="flex flex-col items-start border border-zinc-300 bg-white px-4 py-4 text-left transition hover:border-black hover:bg-zinc-50 focus:border-black focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black sm:px-5 sm:py-5"
               >
                 {/* 角标紧贴语言名（不 justify-between）：首行 min-h 固定，两张卡片的描述文字才会对齐 */}
-                <span className="flex min-h-[15px] items-center gap-2">
-                  <span className={`truncate text-sm font-bold uppercase tracking-[0.2em] text-black ${cjkFont}`}>{label}</span>
+                <span className="flex min-h-[15px] max-w-full items-center gap-2">
+                  <span className={`min-w-0 truncate text-sm font-bold uppercase tracking-[0.2em] text-black ${cjkFont}`}>{label}</span>
                   {isRec && (
                     <span className="shrink-0 whitespace-nowrap border border-zinc-300 px-1.5 py-0.5 text-[9px] font-semibold uppercase leading-none tracking-[0.12em] text-zinc-500">
                       {t('langModal.recommended')}

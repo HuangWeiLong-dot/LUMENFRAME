@@ -33,8 +33,8 @@
          vite.config.js 的 homePrefetch 插件在构建期注入到这里，
          它用的是构建期的 VITE_API_BASE，所以不能写死在源码里。 -->
   </head>
-  <!-- 内联样式只负责首屏底色/文字色防闪烁；字体栈统一由 src/index.css 定义 -->
-  <body style="background:#fff;color:#141414">
+  <!-- 内联样式只负责首屏底色/文字色防闪烁（墨黑底，与主页/详情页一致，避免下拉揭示时露出白边） -->
+  <body style="background:#141310;color:#f2eee4">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

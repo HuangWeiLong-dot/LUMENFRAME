@@ -1,8 +1,8 @@
 // Rotten Tomatoes 评分抓取（无公开 API，走服务端渲染页面内嵌 JSON）
 // 电影页 HTML 中 <script id="media-scorecard-json" type="application/json">
 // 同时包含：
-//   criticsScore.score    → Tomatometer（媒体/影评人分）
-//   audienceScore.score   → Popcornmeter（观众分，2025 年取代旧 Audience Score）
+//   criticsScore.scorePercent  → Tomatometer（媒体/影评人分，如 "88%"）
+//   audienceScore.scorePercent → Popcornmeter（观众分，2025 年取代旧 Audience Score）
 // 片名 → RT slug 通过搜索页 /search?search= 解析；抓不到返回 null，不伪造。
 
 const UA =
@@ -59,19 +59,38 @@ function parsePage(html) {
   let j
   try { j = JSON.parse(m[1]) } catch { return null }
 
+  // RT 已将 media-scorecard-json 里的分数字段从 score 改为 scorePercent（"88%"），
+  // 兼容旧字段 score 作兜底；去掉百分号后转数字。
   const toNum = (v) => {
-    const n = Number(v)
+    if (v == null || v === '') return null
+    const n = Number(String(v).replace('%', '').trim())
     return Number.isFinite(n) && n > 0 ? n : null
   }
-  const critics = toNum(j.criticsScore?.score)
+  const critics = toNum(j.criticsScore?.scorePercent ?? j.criticsScore?.score)
   // 未上映/暂无观众分的影片 hideAudienceScore=true
-  const audience = j.hideAudienceScore ? null : toNum(j.audienceScore?.score)
+  const audience = j.hideAudienceScore ? null : toNum(j.audienceScore?.scorePercent ?? j.audienceScore?.score)
 
-  // 年份从 JSON-LD dateCreated 取，用于校验重拍/同名版本
-  const yearMatch = html.match(/"dateCreated"\s*:\s*"(\d{4})/)
+  // 年份优先取 releaseYear / releaseDate（真正上映年份，如 Titanic 1997）；
+  // dateCreated 有时是重制/发行日期（如 Titanic 页面 dateCreated=2012），仅作兜底，
+  // 避免误判把正确页面淘汰、转而命中同前缀的无关页面。
+  const yearMatch =
+    html.match(/"releaseYear"\s*:\s*"?(\d{4})/) ||
+    html.match(/"releaseDate"\s*:\s*"[A-Za-z]{3}\s+\d{1,2},\s*(\d{4})/) ||
+    html.match(/"dateCreated"\s*:\s*"(\d{4})/)
   const year = yearMatch ? Number(yearMatch[1]) : null
 
-  return { critics, audience, year }
+  // 页面片名：<title> 形如 "Obsession (2025) | Rotten Tomatoes"（拿不到则为空）
+  const titleMatch = html.match(/<title>([^<]*)<\/title>/i)
+  const title = titleMatch
+    ? titleMatch[1].split('|')[0].replace(/\s*\(\d{4}\)\s*$/, '').trim()
+    : ''
+
+  return { critics, audience, year, title }
+}
+
+// 片名归一化：只保留字母数字并转小写，忽略标点/重音差异，用于片名比对
+function normTitle(s) {
+  return String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim()
 }
 
 // 主入口：返回 { critics, audience }（缺失为 null），全部失败返回 null
@@ -79,6 +98,8 @@ export async function getRtScores(title, year) {
   const base = rtSlug(title)
   if (!base) return null
   const wantedYear = String(year)
+  const wantedNum = Number(year)
+  const wantedTitle = normTitle(title)
   const slugs = await searchSlugs(title).catch(() => [])
 
   // 候选 slug 优先级：
@@ -86,24 +107,38 @@ export async function getRtScores(title, year) {
   // 2) base（无后缀，再用页面年份校验）
   // 3) 搜索结果中其他以 base 开头且年份匹配的 slug
   // 4) 搜索结果中以 base 开头但不带年份后缀的 slug
+  // 5) 年份与目标相差 ±1 的 slug（RT 的年份后缀有时和 TMDB 差一年：
+  //    电影节首映年 vs 公映年，如 Obsession 在 TMDB 是 2026、RT 页面是 obsession_2025）。
+  //    这类「容差命中」额外要求页面片名与目标片名一致，避免同名不同片张冠李戴。
   const cands = []
-  const push = (s) => { if (s && !cands.includes(s)) cands.push(s) }
-  push(`${base}_${year}`)
+  const push = (s, loose = false) => {
+    if (s && !cands.some((c) => c.slug === s)) cands.push({ slug: s, loose })
+  }
+  push(`${base}_${wantedYear}`)
   push(base)
   for (const s of slugs) {
-    if (s.startsWith(`${base}_`) && s.endsWith(`_${year}`)) push(s)
+    if (s.startsWith(`${base}_`) && s.endsWith(`_${wantedYear}`)) push(s)
   }
   for (const s of slugs) {
     if (s.startsWith(`${base}_`) && !/_\d{4}$/.test(s)) push(s)
   }
-  // 搜索失败时上面两个直连候选仍然有效
+  const near = []
+  for (const s of [`${base}_${wantedNum - 1}`, `${base}_${wantedNum + 1}`, ...slugs]) {
+    const m = /_(\d{4})$/.exec(s)
+    if (!m || !s.startsWith(`${base}_`)) continue
+    if (Math.abs(Number(m[1]) - wantedNum) !== 1) continue
+    if (!near.includes(s)) near.push(s)
+  }
+  for (const s of near) push(s, true)
+  // 搜索失败时上面的直连候选仍然有效
 
-  for (const slug of cands) {
+  for (const { slug, loose } of cands) {
     const html = await fetchText(`https://www.rottentomatoes.com/m/${slug}`)
     if (!html) continue
     const p = parsePage(html)
     if (!p) continue
-    if (p.year && String(p.year) !== wantedYear) continue
+    if (p.year && Math.abs(p.year - wantedNum) > 1) continue
+    if (loose && p.year !== wantedNum && normTitle(p.title) !== wantedTitle) continue
     if (p.critics == null && p.audience == null) continue
     return { critics: p.critics, audience: p.audience }
   }

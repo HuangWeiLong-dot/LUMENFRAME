@@ -25,10 +25,43 @@ function homePrefetch(apiBase) {
   }
   // 失败解析为 null（而非 []）：useTrending 只在拿到数组时才写模块级缓存，
   // null 表示这次没成功，之后再挂载还能重试一次。
-  window.__lfTrending = fetch(BASE + '/api/trending')
+  var trending = fetch(BASE + '/api/trending')
     .then(function (r) { return r.json() })
     .then(function (d) { return d.posters || [] })
     .catch(function () { return null });
+  window.__lfTrending = trending;
+
+  // 开场幕布闪切用的随机剧照 / 海报：解析 <head> 时就抢先发起。
+  // 若等主包执行完（~500ms）再拉，这批 w500 会排在首页十几张 w1280 大图之后，
+  // 冷缓存下首张要 1.5s 才到，开场幕布的闪切基本一闪而过甚至一帧都没有。
+  // 取 5 张横版剧照 + 3 张竖版海报打乱混排，与 introCurtain 的图池配方一致。
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function shuffle(a) {
+    for (var k = a.length - 1; k > 0; k--) {
+      var j = Math.floor(Math.random() * (k + 1));
+      var t = a[k]; a[k] = a[j]; a[j] = t;
+    }
+    return a.slice();
+  }
+  trending.then(function (list) {
+    if (!list || !list.length || reduce) return;
+    var stills = [], posters = [], i, m;
+    for (i = 0; i < list.length; i++) {
+      m = list[i];
+      if (!m) continue;
+      if (m.backdrop_path) stills.push(BASE + '/api/image?path=' + encodeURIComponent(m.backdrop_path) + '&s=w500');
+      if (m.poster_path) posters.push(BASE + '/api/image?path=' + encodeURIComponent(m.poster_path) + '&s=w500');
+    }
+    var pick = shuffle(stills).slice(0, 5).concat(shuffle(posters).slice(0, 3));
+    if (!pick.length) return;
+    pick = shuffle(pick);
+    window.__lfIntroPool = pick;
+    for (i = 0; i < pick.length; i++) {
+      var img = new Image();
+      img.fetchPriority = 'high';
+      img.src = pick[i];
+    }
+  });
 })();
 `
   return {

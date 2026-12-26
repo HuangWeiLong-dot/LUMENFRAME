@@ -94,11 +94,39 @@ export async function searchShows(q) {
 
 // 剧集详情：内嵌 cast / seasons / episodes（一次性拿全，服务端有缓存）
 export async function getShow(id) {
-  const emb = ['cast', 'seasons', 'episodes'].map((e) => `embed[]=${e}`).join('&')
+  const emb = ['cast', 'crew', 'seasons', 'episodes'].map((e) => `embed[]=${e}`).join('&')
   const s = await tvmaze(`/shows/${id}?${emb}`)
   if (!s) return null
 
   const embedded = s._embedded || {}
+  // 卡片演职信息用：主创 / 导演 / 编剧 / 制片 / 摄影 / 配乐 / 剪辑（带 TVmaze 头像）
+  const rawCrew = embedded.crew || []
+  const keyCrewSpecs = [
+    { role: 'creator', types: ['Creator'], limit: 2 },
+    { role: 'director', types: ['Director'], limit: 2 },
+    { role: 'writer', types: ['Writer', 'Screenplay', 'Story'], limit: 2 },
+    { role: 'producer', types: ['Executive Producer', 'Producer'], limit: 2 },
+    { role: 'cinematography', types: ['Director of Photography', 'Cinematography'], limit: 1 },
+    { role: 'music', types: ['Composer', 'Original Music Composer', 'Music'], limit: 1 },
+    { role: 'editor', types: ['Editor', 'Film Editing'], limit: 1 },
+  ]
+  const crewUsed = new Set()
+  const keyCrew = []
+  for (const spec of keyCrewSpecs) {
+    let taken = 0
+    for (const c of rawCrew) {
+      if (taken >= spec.limit) break
+      const p = c.person
+      if (!p?.id || !p.name || crewUsed.has(p.id) || !spec.types.includes(c.type)) continue
+      crewUsed.add(p.id)
+      keyCrew.push({
+        id: p.id, name: p.name, role: spec.role, job: c.type,
+        image: p.image?.medium || p.image?.original || null,
+      })
+      taken += 1
+    }
+  }
+
   const rawSeasons = embedded.seasons || []
   const episodes = (embedded.episodes || []).filter((e) => e.season >= 1)
 
@@ -153,10 +181,13 @@ export async function getShow(id) {
       director: null,
       writers: [],
       dop: null,
-      cast: (embedded.cast || []).slice(0, 8).map((c) => ({
+      keyCrew,
+      cast: (embedded.cast || []).map((c) => ({
         id: c.person?.id,
         name: c.person?.name,
         character: c.character?.name || null,
+        // 头像（TVmaze person.image 原始地址，前端走 /api/tv/image 代理）
+        image: c.person?.image?.medium || c.person?.image?.original || null,
       })),
     },
   }

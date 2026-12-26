@@ -1,11 +1,23 @@
 import { useEffect, useState } from 'react'
-import SmartImage from './SmartImage'
-import StatusBadge from './StatusBadge'
 import NavLink from './NavLink'
 import { apiUrlWithLang, posterUrl } from '../api'
 import { titleUrl, preopenTab, setTabUrl, closeTab } from '../routes'
 import { setDocTitle, setTabTitle } from '../docTitle'
 import { useI18n } from '../i18n'
+
+// 人物页：沿用详情页（DetailStage）的整屏暗场双栏舞台。
+// 左栏：返回 / 大幅肖像（共享元素转场的目标位，对应详情页的大海报位置）+ 姓名、职业、
+//   生卒、出生地与完整传记；右栏：按 Acting / Directing / Writing 分组，再分电影与剧集，
+//   每部作品以 2:3 海报卡展示（电影卡点击在原标签页内带海报引导转场进入详情页）。
+
+function StageHead({ label, count }) {
+  return (
+    <div className="flex h-5 items-center gap-3">
+      <span className="text-[10px] uppercase tracking-[0.34em] text-paper/65">{label}</span>
+      {count > 0 && <span className="text-[10px] tabular-nums text-paper/35">{count}</span>}
+    </div>
+  )
+}
 
 function formatLifeSpan(birth, death) {
   if (!birth) return null
@@ -14,76 +26,99 @@ function formatLifeSpan(birth, death) {
   return `b. ${start}`
 }
 
-function WorkCard({ work, onOpen }) {
+function WorkCard({ work, onOpen, onOpenTitle }) {
   const { t } = useI18n()
-  const poster = work.poster_path ? posterUrl(work.poster_path, 'w185') : null
-  // 电影：work.id 就是本站用的 TMDB id，能直接拼 href → 真 <a>，新标签页。
-  // 剧集：work.id 是 TMDB id，本站用的是 TVmaze id，得先按片名搜，只能走 onOpen 异步处理。
+  const poster = work.poster_path ? posterUrl(work.poster_path, 'w342') : null
+  // 电影：work.id 就是本站用的 TMDB id，点击在应用内打开详情页（海报共享元素转场，与详情页推荐一致）。
+  // 剧集：work.id 是 TMDB id，本站用的是 TVmaze id，得先按片名搜（走 onOpen 异步处理）。
   const isMovie = work.kind !== 'tv'
-  const Tag = isMovie ? NavLink : 'button'
-  const linkProps = isMovie
-    ? { to: titleUrl('movie', work.id, work.title) }
-    : { type: 'button', onClick: () => onOpen(work) }
-  return (
-    <Tag
-      {...linkProps}
-      className="group flex flex-col gap-1 text-left"
-      title={`${work.title}${work.year ? ` (${work.year})` : ''}`}
-    >
-      <div className="relative aspect-[2/3] w-full overflow-hidden bg-zinc-100">
+  const titleAttr = `${work.title}${work.year ? ` (${work.year})` : ''}`
+  const body = (
+    <>
+      <span className="relative block aspect-[2/3] w-full overflow-hidden bg-paper/5 ring-1 ring-paper/10 transition duration-500 group-hover:ring-paper/50">
         {poster ? (
-          <SmartImage
+          <img
             src={poster}
             alt={work.title}
-            className="h-full w-full transition group-hover:opacity-80"
-            objectFit="cover"
+            loading="lazy"
+            crossOrigin="anonymous"
+            className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
           />
         ) : (
-          <div className="flex h-full w-full items-center justify-center text-[10px] uppercase tracking-wider text-zinc-400">
+          <span className="flex h-full w-full items-center justify-center text-[10px] uppercase tracking-wider text-paper/35">
             {t('common.noPoster')}
-          </div>
+          </span>
         )}
-        <StatusBadge kind={work.kind || 'movie'} id={work.id} size="md" />
-      </div>
-      <p className="line-clamp-2 text-xs font-medium leading-tight text-zinc-900">
-        {work.title}
-        {work.year && <span className="ml-1 font-normal text-zinc-500">{work.year}</span>}
-      </p>
-      {work.character && (
-        <p className="truncate text-[11px] text-zinc-500">{t('person.as', { character: work.character })}</p>
-      )}
-      {work.episode_count > 0 && (
-        <p className="text-[11px] text-zinc-500">{t('person.episodes', { n: work.episode_count })}</p>
-      )}
-      {work.vote_average > 0 && (
-        <p className="text-[11px] font-semibold text-amber-600">★ {work.vote_average.toFixed(1)}</p>
-      )}
-    </Tag>
+      </span>
+      <span className="mt-2 block text-left">
+        <span className="line-clamp-2 text-xs font-medium leading-tight text-paper/90">
+          {work.title}
+          {work.year && <span className="ml-1.5 font-normal text-paper/45">{work.year}</span>}
+        </span>
+        {work.character && (
+          <span className="mt-0.5 block truncate text-[11px] text-paper/45">{t('person.as', { character: work.character })}</span>
+        )}
+        {work.episode_count > 0 && (
+          <span className="mt-0.5 block text-[11px] text-paper/45">{t('person.episodes', { n: work.episode_count })}</span>
+        )}
+        {work.vote_average > 0 && (
+          <span className="mt-0.5 block text-[11px] font-semibold text-amber-300/85">★ {work.vote_average.toFixed(1)}</span>
+        )}
+      </span>
+    </>
+  )
+
+  if (isMovie && onOpenTitle) {
+    return (
+      <button
+        type="button"
+        title={titleAttr}
+        onClick={(e) => {
+          const sourceEl = e.currentTarget.querySelector('img')
+          onOpenTitle(work, { posterSrc: poster, sourceEl, origin: 'person' })
+        }}
+        className="group block w-full text-left transition hover:opacity-95"
+      >
+        {body}
+      </button>
+    )
+  }
+  return (
+    <button
+      type="button"
+      title={titleAttr}
+      onClick={() => onOpen(work)}
+      className="group block w-full text-left transition hover:opacity-95"
+    >
+      {body}
+    </button>
   )
 }
 
-function RoleSection({ title, movies, tv, onOpen }) {
+function RoleSection({ title, role, onOpen, onOpenTitle }) {
   const { t } = useI18n()
+  const movies = role?.movies || []
+  const tv = role?.tv || []
   if (!movies.length && !tv.length) return null
   return (
-    <section className="mt-8">
-      <h3 className="mb-4 text-xs font-semibold uppercase tracking-[0.25em] text-zinc-600">{title}</h3>
+    <section className="mt-8 first:mt-0">
+      <StageHead label={title} count={movies.length + tv.length} />
       {movies.length > 0 && (
-        <div className="mb-5">
-          <p className="mb-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-zinc-400">{t('person.movies')}</p>
-          <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 lg:grid-cols-6">
+        <div className="mt-4">
+          <p className="mb-3 text-[9px] uppercase tracking-[0.28em] text-paper/40">{t('person.movies')}</p>
+          <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 sm:gap-4 lg:grid-cols-5">
             {movies.map((w) => (
-              <WorkCard key={`m:${w.id}`} work={w} onOpen={onOpen} />
+              <WorkCard key={`m:${w.id}`} work={w} onOpen={onOpen} onOpenTitle={onOpenTitle} />
             ))}
           </div>
         </div>
       )}
       {tv.length > 0 && (
-        <div>
-          <p className="mb-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-zinc-400">{t('person.tvShows')}</p>
-          <div className="grid grid-cols-3 gap-3 sm:grid-cols-5 lg:grid-cols-6">
+        <div className="mt-6">
+          <p className="mb-3 text-[9px] uppercase tracking-[0.28em] text-paper/40">{t('person.tvShows')}</p>
+          <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 sm:gap-4 lg:grid-cols-5">
             {tv.map((w) => (
-              <WorkCard key={`t:${w.id}`} work={w} onOpen={onOpen} />
+              <WorkCard key={`t:${w.id}`} work={w} onOpen={onOpen} onOpenTitle={onOpenTitle} />
             ))}
           </div>
         </div>
@@ -92,24 +127,31 @@ function RoleSection({ title, movies, tv, onOpen }) {
   )
 }
 
-export default function PersonPage({ personId, isInLikes, toggleLike, onBack, onOpenShow }) {
+export default function PersonPage({ personId, seed = null, onBack, onOpenShow, onOpenTitle }) {
   const { t, apiLang } = useI18n()
-  const [data, setData] = useState(null)
+  // seed：进入时带过来的轻量人物信息（id / 姓名 / 头像），首帧就渲染肖像与姓名，
+  // 既让共享元素转场能拍到目标大图，也避免整页先闪一下骨架。
+  const [data, setData] = useState(() => (seed ? {
+    id: seed.id,
+    name: seed.name || null,
+    profile_path: seed.profilePath || null,
+    credits: null,
+  } : null))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [portraitSrc, setPortraitSrc] = useState(() => seed?.profileSrc || null)
 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
     setError('')
-    setData(null)
     ;(async () => {
       try {
         const r = await fetch(apiUrlWithLang(`/api/person/${personId}/credits`))
         if (cancelled) return
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
         const json = await r.json()
-        setData(json)
+        if (!cancelled) setData((prev) => ({ ...(prev || {}), ...json }))
       } catch (e) {
         if (!cancelled) setError(e.message || t('common.error'))
       } finally {
@@ -120,12 +162,26 @@ export default function PersonPage({ personId, isInLikes, toggleLike, onBack, on
     // apiLang：切换语言后重新拉取（简介、作品片名随语言变化）
   }, [personId, apiLang])
 
+  // 肖像：首帧用共享元素带来的缓存头像（同一 URL，立即可见）；
+  // 资料返回后再预加载更清晰的 w342 大图，加载完成才替换，避免转场后闪白。
+  useEffect(() => {
+    const path = data?.profile_path
+    if (!path) return undefined
+    const full = posterUrl(path, 'w342')
+    if (portraitSrc === full) return undefined
+    if (!portraitSrc) { setPortraitSrc(full); return undefined }
+    let alive = true
+    const img = new Image()
+    img.onload = () => { if (alive) setPortraitSrc(full) }
+    img.src = full
+    return () => { alive = false }
+  }, [data?.profile_path, portraitSrc])
+
   // 标签页标题：人名只有这里取到（App 手里只有 URL 里的 id）。
   // 名字来自 TMDB person，本身不随语言变，语言切换后的重取不会改变结果。
   useEffect(() => { setDocTitle(data?.name) }, [data?.name])
 
   // 剧集作品：work.id 是 TMDB id，与本站使用的 TVmaze id 不一致，先按 title+year 搜到再打开。
-  // 电影的作品卡片本身就是 <NavLink>（同步能拼出 href），走不到这里。
   async function handleOpenWork(work) {
     // 先在点击的同步阶段占一个标签页：下面的 await 之后调用栈已退出点击事件，
     // 那时再 window.open 会被弹窗拦截
@@ -149,130 +205,145 @@ export default function PersonPage({ personId, isInLikes, toggleLike, onBack, on
     }
   }
 
+  const name = data?.name || ''
+  const biography = data?.biography || ''
+  const bgSrc = data?.profile_path
+    ? posterUrl(data.profile_path, 'w780')
+    : portraitSrc
+
+  const metaBits = []
+  if (data?.known_for_department) metaBits.push(data.known_for_department)
+  const life = formatLifeSpan(data?.birthday, data?.deathday)
+  if (life) metaBits.push(life)
+  if (data?.place_of_birth) metaBits.push(data.place_of_birth)
+
+  const credits = data?.credits || null
+  const creditTotal = credits
+    ? ['acting', 'directing', 'writing'].reduce((sum, role) => {
+        const r = credits[role] || {}
+        return sum + (r.movies?.length || 0) + (r.tv?.length || 0)
+      }, 0)
+    : 0
+
+  const panePadding = 'px-6 sm:px-10 xl:px-12'
+
   return (
-    <div
-      className="mx-auto w-full max-w-5xl px-4 sm:px-6"
-    >
-      <button
-        type="button"
-        onClick={onBack}
-        className="mt-8 inline-flex w-fit items-center gap-2 text-xs uppercase tracking-[0.2em] text-zinc-600 transition hover:text-black"
-      >
-        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <line x1="19" y1="12" x2="5" y2="12" />
-          <polyline points="12 19 5 12 12 5" />
-        </svg>
-        {t('common.back')}
-      </button>
+    <section className="relative h-[100svh] w-full overflow-hidden bg-ink text-paper">
+      {/* 满幅肖像背景：与详情页舞台同一套墨黑渐变与胶片颗粒 */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        {bgSrc ? (
+          <img
+            src={bgSrc}
+            alt=""
+            className="hero-kenburns h-full w-full object-cover object-[50%_22%] opacity-70"
+          />
+        ) : null}
+        <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(20,19,16,0.88)_0%,rgba(20,19,16,0.86)_44%,rgba(20,19,16,0.9)_60%,rgba(20,19,16,0.94)_100%)]" />
+        <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(20,19,16,0.82)_0%,rgba(20,19,16,0.35)_28%,rgba(20,19,16,0.5)_72%,rgba(20,19,16,0.94)_100%)]" />
+        <div className="film-grain absolute inset-0" />
+      </div>
 
-      {loading && <p className="mt-8 text-sm text-zinc-600">{t('common.loading')}</p>}
-      {error && <p className="mt-8 text-sm text-red-500">{error}</p>}
-
-      {data && (
-        <>
-          <header className="relative mt-6 flex flex-col items-center gap-6 sm:mt-8 sm:flex-row sm:items-start sm:gap-8">
-            {/* Like 按钮 */}
+      <div className="relative z-10 flex h-full flex-col pt-16 sm:pt-[72px] lg:flex-row">
+        {/* ================= 左半栏（主信息栏）：返回 + 大幅肖像（共享元素落点）+ 姓名 / 元信息 / 传记 ================= */}
+        <div
+          data-pane="poster"
+          className={`lf-scroll-y order-1 max-h-[58svh] min-h-0 w-full shrink-0 overflow-x-hidden overflow-y-auto pb-10 pt-3 sm:pt-4 lg:h-full lg:max-h-none lg:w-[42%] lg:pt-5 ${panePadding}`}
+        >
+          <div className="flex h-5 items-center">
             <button
-              onClick={() => {
-                if (isInLikes('person', personId)) {
-                  toggleLike('person', personId)
-                } else {
-                  toggleLike('person', personId, {
-                    name: data.name,
-                    job: data.known_for_department || '',
-                    poster: data.profile_path ? `https://image.tmdb.org/t/p/w185${data.profile_path}` : null,
-                  })
-                }
-              }}
-              aria-label={isInLikes('person', personId) ? t('common.removeFromLikes') : t('common.addToLikes')}
-              title={isInLikes('person', personId) ? t('common.removeFromLikes') : t('common.addToLikes')}
-              className={`absolute right-0 top-0 z-10 flex h-8 w-8 items-center justify-center transition hover:opacity-70 ${
-                isInLikes('person', personId) ? 'text-red-500' : 'text-zinc-300 hover:text-zinc-500'
-              }`}
+              type="button"
+              onClick={onBack}
+              className="group inline-flex h-5 items-center gap-2 text-[10px] uppercase leading-5 tracking-[0.28em] text-paper/60 transition hover:text-paper"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill={isInLikes('person', personId) ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+              <svg className="h-3 w-3 transition group-hover:-translate-x-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <line x1="19" y1="12" x2="5" y2="12" /><polyline points="12 19 5 12 12 5" />
               </svg>
+              {t('detail.back')}
             </button>
-            <div className="h-48 w-36 shrink-0 overflow-hidden bg-zinc-100 shadow-md ring-1 ring-black/5 sm:h-64 sm:w-44">
-              {data.profile_path ? (
-                <SmartImage
-                  src={posterUrl(data.profile_path, 'w342')}
-                  alt={data.name}
-                  className="h-full w-full"
-                  objectFit="cover"
-                />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center text-[10px] uppercase tracking-wider text-zinc-400">
-                  {t('common.noPhoto')}
-                </div>
-              )}
-            </div>
-            <div className="min-w-0 flex-1 text-center sm:text-left">
-              <h1 className="text-3xl font-extrabold leading-tight tracking-tight text-zinc-900 sm:text-4xl">
-                {data.name}
-              </h1>
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-sm text-zinc-600 sm:justify-start">
-                {data.known_for_department && (
-                  <span className="font-medium text-zinc-800">{data.known_for_department}</span>
-                )}
-                {data.birthday && (
-                  <>
-                    <span className="text-zinc-300">•</span>
-                    <span>{formatLifeSpan(data.birthday, data.deathday)}</span>
-                  </>
-                )}
-                {data.place_of_birth && (
-                  <>
-                    <span className="text-zinc-300">•</span>
-                    <span className="truncate">{data.place_of_birth}</span>
-                  </>
-                )}
+          </div>
+
+          {/* 大幅肖像：与详情页大号海报同一个版位与尺寸；共享元素转场的目标元素 */}
+          <div className="mt-4 flex justify-center">
+            {portraitSrc ? (
+              <img
+                src={portraitSrc}
+                alt={name}
+                data-lf-person-target="1"
+                crossOrigin="anonymous"
+                className="aspect-[2/3] h-56 w-auto object-cover object-[50%_18%] shadow-[0_32px_90px_rgba(0,0,0,0.7)] ring-1 ring-paper/20 sm:h-64 lg:h-[clamp(19rem,41svh,26rem)]"
+              />
+            ) : (
+              <div className="flex aspect-[2/3] h-56 w-auto items-center justify-center bg-paper/10 text-[10px] uppercase tracking-wider text-paper/40 ring-1 ring-paper/20 sm:h-64 lg:h-[clamp(19rem,41svh,26rem)]">
+                {t('common.noPhoto')}
               </div>
-              {data.biography && (
-                <p className="mt-4 line-clamp-6 text-sm leading-relaxed text-zinc-700">
-                  {data.biography}
-                </p>
-              )}
-            </div>
-          </header>
+            )}
+          </div>
 
-          {data.credits && (
-            <>
-              <RoleSection
-                title={t('person.acting')}
-                movies={data.credits.acting.movies}
-                tv={data.credits.acting.tv}
-                onOpen={handleOpenWork}
-              />
-              <RoleSection
-                title={t('person.directing')}
-                movies={data.credits.directing.movies}
-                tv={data.credits.directing.tv}
-                onOpen={handleOpenWork}
-              />
-              <RoleSection
-                title={t('person.writing')}
-                movies={data.credits.writing.movies}
-                tv={data.credits.writing.tv}
-                onOpen={handleOpenWork}
-              />
-            </>
-          )}
-
-          {data.credits
-            && data.credits.acting.movies.length === 0
-            && data.credits.acting.tv.length === 0
-            && data.credits.directing.movies.length === 0
-            && data.credits.directing.tv.length === 0
-            && data.credits.writing.movies.length === 0
-            && data.credits.writing.tv.length === 0 && (
-              <p className="mt-12 text-center text-sm text-zinc-500">
-                {t('person.noCredits')}
+          {/* 姓名与元信息 */}
+          <div className="mt-5 text-center">
+            {name ? (
+              <h1 className="font-serif text-[clamp(1.65rem,2.3vw,2.55rem)] font-medium leading-[1.1] tracking-[0.01em] text-paper">
+                {name}
+              </h1>
+            ) : (
+              <div className="mx-auto h-8 w-56 max-w-[70%] animate-pulse bg-paper/10" />
+            )}
+            {metaBits.length > 0 && (
+              <p className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[10px] uppercase leading-snug tracking-[0.22em] text-paper/55">
+                {metaBits.map((b, i) => (
+                  <span key={i} className="inline-flex items-center gap-2.5">
+                    {i > 0 && <span className="text-paper/25">·</span>}
+                    {b}
+                  </span>
+                ))}
               </p>
             )}
-        </>
-      )}
-    </div>
+          </div>
+
+          {/* 传记：全文完整展示 */}
+          {biography && (
+            <div className="mt-6">
+              <StageHead label={t('person.biography')} />
+              <p className="mt-3 whitespace-pre-line text-[13px] leading-relaxed text-paper/80">
+                {biography}
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* ================= 右半栏：参演 / 导演 / 编剧作品（电影 + 剧集） ================= */}
+        <div
+          data-pane="gallery"
+          className={`lf-scroll-y order-2 min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto pb-16 pt-3 sm:pt-4 lg:h-full lg:pt-5 ${panePadding}`}
+        >
+          {error && <p className="text-sm text-red-300">{error}</p>}
+
+          {!credits && loading && !error && (
+            <div>
+              <div className="flex h-5 items-center">
+                <div className="h-2.5 w-24 animate-pulse bg-paper/10" />
+              </div>
+              <div className="mt-4 grid grid-cols-3 gap-3 sm:grid-cols-4 sm:gap-4 lg:grid-cols-5">
+                {Array.from({ length: 10 }).map((_, i) => (
+                  <div key={i} className="aspect-[2/3] w-full animate-pulse bg-paper/10" />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {credits && creditTotal === 0 && (
+            <p className="text-xs text-paper/45">{t('person.noCredits')}</p>
+          )}
+
+          {credits && creditTotal > 0 && (
+            <>
+              <RoleSection title={t('person.acting')} role={credits.acting} onOpen={handleOpenWork} onOpenTitle={onOpenTitle} />
+              <RoleSection title={t('person.directing')} role={credits.directing} onOpen={handleOpenWork} onOpenTitle={onOpenTitle} />
+              <RoleSection title={t('person.writing')} role={credits.writing} onOpen={handleOpenWork} onOpenTitle={onOpenTitle} />
+            </>
+          )}
+        </div>
+      </div>
+    </section>
   )
 }

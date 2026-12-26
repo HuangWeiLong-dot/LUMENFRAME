@@ -4,7 +4,7 @@ import { setDefaultResultOrder } from 'dns'
 setDefaultResultOrder('ipv4first')
 import { ProxyAgent, setGlobalDispatcher } from 'undici'
 import { getSpecs } from './sow.js'
-import { getRatings } from './ratings.js'
+import { getRatings, getImdbScore } from './ratings.js'
 import { tastediveSimilar } from './tastedive.js'
 import { titleScore, normalizeTitle } from './titlematch.js'
 import { searchShows, searchShowsRaw, getShow, getEpisodes, parseTvImageUrl, fetchTvImage, lookupShowId } from './tvmaze.js'
@@ -224,9 +224,12 @@ app.get('/api/search', async (req, res) => {
       cached(lk(`search:movie:${q}`, lang), () =>
         tmdb('/search/movie', { query: q, include_adult: false }, lang)
       ),
-      cached(lk(`search:tv:${q}`, lang), async () =>
-        localizeSummaries(await searchShowsRaw(q), lang, tvMeta)
-      ).catch((e) => {
+      cached(lk(`search:tv:${q}`, lang), async () => {
+        const raw = await searchShowsRaw(q)
+        const list = await localizeSummaries(raw, lang, tvMeta)
+        // 附带 TVmaze externals 里的 IMDb ID，供搜索下拉直接展示 IMDb 官方评分
+        return list.map((s, i) => ({ ...s, imdb_id: raw[i]?.show?.externals?.imdb || null }))
+      }).catch((e) => {
         console.error('[search] TVmaze search failed:', e.message)
         return []
       }),
@@ -286,6 +289,31 @@ app.get('/api/search', async (req, res) => {
   }
 })
 
+// 搜索下拉批量补 IMDb 评分：与搜索结果解耦异步请求，缺 imdb_id 的电影先用 TMDB external_ids 解析（内存缓存），
+// 再批量查轻量 IMDb 分（OMDB + 文件缓存），单项失败不影响其他项。
+app.post('/api/search/imdb-ratings', express.json({ limit: '32kb' }), async (req, res) => {
+  const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 12) : []
+  const out = {}
+  await Promise.all(items.map(async (it) => {
+    const key = String(it?.key || '')
+    if (!key) return
+    try {
+      let imdbId = /^tt\d+$/.test(String(it?.imdb_id || '')) ? it.imdb_id : null
+      if (!imdbId && it?.kind !== 'tv' && /^\d+$/.test(String(it?.id || ''))) {
+        const ext = await cached(`external_ids:movie:${it.id}`, () =>
+          tmdb(`/movie/${it.id}/external_ids`).catch(() => null)
+        )
+        imdbId = ext?.imdb_id || null
+      }
+      const imdb = imdbId ? await getImdbScore(imdbId) : null
+      out[key] = { imdb, imdb_id: imdbId }
+    } catch {
+      out[key] = { imdb: null, imdb_id: null }
+    }
+  }))
+  res.json({ ratings: out })
+})
+
 // 电影详情（海报、标题、评分、年份、IMDb ID、演职员）
 // ?lang=zh-CN 返回中文标题/简介/类型名；同时给出 title_en（英文原名）供只认英文名的服务使用
 app.get('/api/movie/:id', async (req, res) => {
@@ -303,6 +331,28 @@ app.get('/api/movie/:id', async (req, res) => {
       .filter((p) => !seen.has(p.id) && seen.add(p.id))
       .slice(0, 3)
     const directorRow = crew.find((p) => p.job === 'Director')
+    // 卡片演职信息用：导演 / 编剧 / 制片 / 摄影指导 / 配乐 / 剪辑（按此顺序，带头像）
+    const keyCrewSpecs = [
+      // 导演可有两位（联合导演），编剧两位，制片两位
+      { role: 'director', jobs: ['Director'], limit: 2 },
+      { role: 'writer', jobs: ['Screenplay', 'Writer', 'Story', 'Novel'], limit: 2 },
+      { role: 'producer', jobs: ['Producer', 'Executive Producer'], limit: 2 },
+      { role: 'cinematography', jobs: ['Director of Photography'], limit: 1 },
+      { role: 'music', jobs: ['Original Music Composer'], limit: 1 },
+      { role: 'editor', jobs: ['Editor'], limit: 1 },
+    ]
+    const crewUsed = new Set()
+    const keyCrew = []
+    for (const spec of keyCrewSpecs) {
+      let taken = 0
+      for (const p of crew) {
+        if (taken >= spec.limit) break
+        if (!p.id || !p.name || crewUsed.has(p.id) || !spec.jobs.includes(p.job)) continue
+        crewUsed.add(p.id)
+        keyCrew.push({ id: p.id, name: p.name, role: spec.role, job: p.job, profile_path: p.profile_path || null })
+        taken += 1
+      }
+    }
     res.json({
       id: m.id,
       title: m.title,
@@ -315,7 +365,11 @@ app.get('/api/movie/:id', async (req, res) => {
       genres: (m.genres || []).map((g) => g.name),
       genre_ids: (m.genres || []).map((g) => g.id),
       overview: m.overview,
+      // 官方宣传语（分享卡「剧照一句话」优先用它，缺失时前端退回简介首句）
+      tagline: m.tagline || '',
       poster_path: m.poster_path,
+      // 详情页整屏舞台背景用（首页 / 搜索种子也有，这里补齐刷新与深链直开）
+      backdrop_path: m.backdrop_path || null,
       imdb_id: m.imdb_id,
       credits: {
         director: directorRow?.name || null,
@@ -323,10 +377,14 @@ app.get('/api/movie/:id', async (req, res) => {
         writers: writerRows.map((p) => p.name),
         writerIds: writerRows.map((p) => p.id),
         dop: crew.find((p) => p.job === 'Director of Photography')?.name || null,
-        cast: (m.credits?.cast || []).slice(0, 5).map((p) => ({
+        keyCrew,
+        // 完整主演阵容（不再截断，群像片几十位演员全部返回，TMDB 本身已按番位排序）
+        cast: (m.credits?.cast || []).map((p) => ({
           id: p.id,
           name: p.name,
           character: p.character,
+          // 头像缩略图（详情页主演区展示照片）
+          profile_path: p.profile_path || null,
         })),
       },
     })
@@ -349,7 +407,7 @@ app.get('/api/movie/:id/images', async (req, res) => {
     )
     const posters = (data.posters || [])
       .sort((a, b) => b.vote_count - a.vote_count)
-      .slice(0, 10)
+      .slice(0, 20)
       .map((p) => ({
         file_path: p.file_path,
         width: p.width,
@@ -357,13 +415,160 @@ app.get('/api/movie/:id/images', async (req, res) => {
       }))
     const backdrops = (data.backdrops || [])
       .sort((a, b) => b.vote_count - a.vote_count)
-      .slice(0, 12)
+      .slice(0, 20)
       .map((b) => ({
         file_path: b.file_path,
         width: b.width,
         height: b.height,
       }))
     res.json({ posters, backdrops })
+  } catch (e) {
+    res.status(502).json({ error: e.message })
+  }
+})
+
+// 电影短评（TMDB reviews）：供详情页页脚艺术长廊的「评论列」使用。
+// 中文界面下 TMDB 评论经常为空，空则回退 en-US 再取一次（评论不做本地化，原样展示）。
+app.get('/api/movie/:id/reviews', async (req, res) => {
+  const lang = reqLang(req)
+  const shape = (list) => (list || [])
+    .filter((r) => r && typeof r.content === 'string' && r.content.trim())
+    .slice(0, 12)
+    .map((r) => ({
+      id: r.id || null,
+      author: r.author || r.author_details?.username || '',
+      rating: typeof r.author_details?.rating === 'number' ? r.author_details.rating : null,
+      content: r.content.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 6000),
+      created_at: r.created_at || null,
+      url: r.url || null,
+    }))
+  try {
+    let data = await cached(lk(`movie:${req.params.id}:reviews`, lang), () =>
+      tmdb(`/movie/${req.params.id}/reviews`, { page: 1 }, lang)
+    )
+    let reviews = shape(data?.results)
+    if (reviews.length === 0 && lang !== 'en-US') {
+      data = await cached(lk(`movie:${req.params.id}:reviews`, 'en-US'), () =>
+        tmdb(`/movie/${req.params.id}/reviews`, { page: 1 }, 'en-US')
+      )
+      reviews = shape(data?.results)
+    }
+    res.json({ reviews })
+  } catch (e) {
+    res.status(502).json({ error: e.message })
+  }
+})
+
+// 电影获奖明细（豆瓣奖项接口）：供详情页页脚艺术长廊的「获奖清单」使用。
+// TMDB 本身不带奖项数据：先用片名（英文 / 原名 / 本地化）在豆瓣 suggest 里按年份匹配条目，
+// 再取 /rexxar/api/v2/movie/:id/awards（按颁奖礼分组，标出获奖 / 提名）。
+// 匹配不到或接口失败返回空 groups，前端退回 OMDb 的奖项概述，不伪造。
+const DOUBAN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+const DOUBAN_HEADERS = { 'User-Agent': DOUBAN_UA, Referer: 'https://movie.douban.com/' }
+const AWARD_GROUPS_MAX = 24
+
+async function doubanJson(url, ms = 12000) {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), ms)
+  try {
+    const res = await fetch(url, { headers: DOUBAN_HEADERS, signal: ctrl.signal, redirect: 'follow' })
+    if (!res.ok) return null
+    return await res.json()
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// 片名归一：去空白、标点、符号后转小写（"The Godfather" ↔ "thegodfather"）
+const foldTitle = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '')
+
+function pickDoubanId(list, names, year) {
+  if (!Array.isArray(list)) return null
+  let best = null
+  for (const it of list) {
+    if (!it || !/^\d+$/.test(String(it.id || ''))) continue
+    if (it.type && it.type !== 'movie') continue
+    const cands = [it.title, it.sub_title].filter(Boolean).map(foldTitle)
+    if (!cands.length) continue
+    let hit = 0
+    for (const n of names) {
+      const nn = foldTitle(n)
+      if (!nn) continue
+      if (cands.includes(nn)) hit = Math.max(hit, 2)
+      else if (cands.some((c) => c && (c.includes(nn) || nn.includes(c)))) hit = Math.max(hit, 1)
+    }
+    if (!hit) continue
+    const y = Number(it.year) || 0
+    const yWant = Number(year) || 0
+    const yd = y && yWant ? Math.abs(y - yWant) : 9
+    if (yd > 1) continue
+    const score = hit * 10 - yd * 4
+    if (!best || score > best.score) best = { id: String(it.id), score }
+  }
+  return best?.id || null
+}
+
+async function resolveDoubanId(en, loc) {
+  const names = [...new Set([en?.title, en?.original_title, loc?.title].filter(Boolean))]
+  const year = String(en?.release_date || loc?.release_date || '').slice(0, 4)
+  for (const name of names) {
+    const list = await cached(`douban:suggest:${name.toLowerCase()}`, () =>
+      doubanJson(`https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(name)}`)
+    )
+    const id = pickDoubanId(list, names, year)
+    if (id) return id
+  }
+  return null
+}
+
+async function fetchDoubanAwards(doubanId) {
+  const groups = []
+  let start = 0
+  for (let page = 0; page < 3 && groups.length < AWARD_GROUPS_MAX; page++) {
+    const data = await cached(`douban:awards:${doubanId}:${start}`, () =>
+      doubanJson(`https://m.douban.com/rexxar/api/v2/movie/${doubanId}/awards?start=${start}&count=50`)
+    )
+    const list = Array.isArray(data?.awards) ? data.awards : []
+    if (!list.length) break
+    for (const a of list) {
+      const c = a?.ceremony || {}
+      const cats = (a?.categories || [])
+        .map((x) => ({ title: String(x?.category?.title || '').trim(), won: !!x?.is_won }))
+        .filter((x) => x.title)
+      if (!cats.length) continue
+      const m = /\/awards\/([^/]+)\/(\d+)/.exec(c.url || '')
+      groups.push({
+        title: c.title || '',
+        year: c.year || null,
+        slug: m ? m[1] : '',
+        number: m ? Number(m[2]) : Number(c.number) || null,
+        won: cats.filter((x) => x.won).map((x) => x.title),
+        // 同一奖项可能既有人获奖又有人提名（如金球奖同类别），提名里去掉已在获奖栏出现的类别
+        nominated: (() => {
+          const wonSet = new Set(cats.filter((x) => x.won).map((x) => x.title))
+          return cats.filter((x) => !x.won).map((x) => x.title).filter((t) => !wonSet.has(t))
+        })(),
+      })
+    }
+    start += list.length
+    if (!data?.total || start >= data.total) break
+  }
+  return groups.slice(0, AWARD_GROUPS_MAX)
+}
+
+app.get('/api/movie/:id/awards', async (req, res) => {
+  const lang = reqLang(req)
+  try {
+    const [en, loc] = await Promise.all([
+      moviePayload(req.params.id, 'en-US').catch(() => null),
+      lang === 'en-US' ? Promise.resolve(null) : moviePayload(req.params.id, lang).catch(() => null),
+    ])
+    if (!en) return res.status(404).json({ error: 'movie not found' })
+    const doubanId = await cached(`douban:id:${req.params.id}`, () => resolveDoubanId(en, loc))
+    const groups = doubanId ? await fetchDoubanAwards(doubanId) : []
+    res.json({ doubanId: doubanId || null, groups })
   } catch (e) {
     res.status(502).json({ error: e.message })
   }
@@ -862,7 +1067,25 @@ app.get('/api/similar/:tmdbId', async (req, res) => {
         }))
       // 去重
       const seen = new Set()
-      return picks.filter((m) => !seen.has(m.tmdb_id) && seen.add(m.tmdb_id)).slice(0, 5)
+      const merged = picks.filter((m) => !seen.has(m.tmdb_id) && seen.add(m.tmdb_id))
+      // discover 按类型筛有时命中很少（只出 1~2 部）：用 TMDB 官方 similar 接口补齐到 5 部，
+      // 避免详情页「推荐」只剩一张、画面失衡。
+      if (merged.length < 5) {
+        const sim = await tmdb(`/movie/${id}/similar`, {}, lang).catch(() => null)
+        for (const m of (sim?.results || [])) {
+          if (merged.length >= 5) break
+          if (!m.poster_path || String(m.id) === String(id) || seen.has(m.id)) continue
+          seen.add(m.id)
+          merged.push({
+            tmdb_id: m.id,
+            title: m.title,
+            year: (m.release_date || '').slice(0, 4),
+            rating: m.vote_average,
+            poster_path: m.poster_path,
+          })
+        }
+      }
+      return merged.slice(0, 5)
     })
     res.json({ results })
   } catch (e) {
@@ -901,7 +1124,7 @@ app.get('/api/similar/tv/:tvmazeId', async (req, res) => {
       })
       const candidates = (data.results || [])
         .filter((t) => t.poster_path)
-        .slice(0, 8)
+        .slice(0, 20)
 
       // 3. 用 TVmaze 搜索把 TMDB 剧集名匹配回 TVmaze 条目（拿 tvmaze_id + tvPoster）
       const resolveShow = async (name, year) =>
@@ -1310,6 +1533,51 @@ app.get('/api/tv/:id(\\d+)', async (req, res) => {
     res.json(
       await cached(lk(`tvshowzh:${req.params.id}`, lang), () => localizeShow(show, lang, tvMeta))
     )
+  } catch (e) {
+    res.status(502).json({ error: e.message })
+  }
+})
+
+// 剧集的 TMDB 补充物料：背景图 / 剧照 / 海报 / 主创 / 官方预告。
+// 身份仍是 TVmaze id（本接口挂在 /api/tv/:tvId/extras 下只做叠加），任何子请求失败都不影响主载荷。
+app.get('/api/tv/:id(\\d+)/extras', async (req, res) => {
+  try {
+    const show = await cached(`tvshow:${req.params.id}`, () => getShow(Number(req.params.id)))
+    if (!show) return res.status(404).json({ error: 'show not found' })
+    const lang = reqLang(req)
+    const hit = await cached(lk(`tvexfind:${req.params.id}`, lang), () => resolveTmdbTv(show, tmdb, lang))
+    if (!hit?.id) {
+      return res.json({ tmdb_id: null, backdrop_path: null, creators: [], trailer: null, backdrops: [], posters: [] })
+    }
+    const imgLangs = lang.startsWith('zh') ? `${lang},en,null` : 'en,null'
+    const [detail, images, videos] = await Promise.all([
+      cached(lk(`tvfull:${hit.id}`, lang), () => tmdb(`/tv/${hit.id}`, {}, lang)).catch(() => null),
+      cached(lk(`tveximg:${hit.id}`, lang), () =>
+        tmdb(`/tv/${hit.id}/images`, { language: 'en', include_image_language: imgLangs }, lang)
+      ).catch(() => null),
+      cached(lk(`tvexvid:${hit.id}`, lang), () => tmdb(`/tv/${hit.id}/videos`, {}, lang)).catch(() => null),
+    ])
+    const pickVids = (videos?.results || []).filter((v) => v.site === 'YouTube' && v.official !== false)
+    const score = (v) =>
+      (v.type === 'Trailer' ? 100 : v.type === 'Teaser' ? 50 : 0) +
+      (/official\s*trailer/i.test(v.name) ? 30 : 0) +
+      (v.size === 1080 ? 10 : 0)
+    pickVids.sort((a, b) => score(b) - score(a))
+    const best = pickVids[0]
+    const mapImg = (arr) => (arr || [])
+      .slice()
+      .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0))
+      .slice(0, 12)
+      .map((p) => ({ file_path: p.file_path, width: p.width, height: p.height }))
+    const backdrops = mapImg(images?.backdrops)
+    res.json({
+      tmdb_id: hit.id,
+      backdrop_path: detail?.backdrop_path || backdrops[0]?.file_path || null,
+      creators: (detail?.created_by || []).map((c) => c.name).filter(Boolean),
+      trailer: best ? { videoId: best.key, title: best.name || show.title } : null,
+      backdrops,
+      posters: mapImg(images?.posters).slice(0, 10),
+    })
   } catch (e) {
     res.status(502).json({ error: e.message })
   }

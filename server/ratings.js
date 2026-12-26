@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { getRtScores } from './rt.js'
 
 // 缓存结构版本：升级字段后旧缓存自动失效重抓一次
-const CACHE_VERSION = 3
+// v6：RT 年份容差匹配修复（Obsession 等 RT 年份与 TMDB 差一年的片子补齐 Popcornmeter）
+const CACHE_VERSION = 6
 
 const OMDB_API_KEY = process.env.OMDB_API_KEY
 const OMDB_URL = 'https://www.omdbapi.com/'
@@ -32,10 +33,10 @@ async function fetchJson(url, ms = 15000) {
   }
 }
 
-async function getOmdbRatings(imdbId) {
+async function getOmdbRatings(imdbId, ms = 15000) {
   if (!OMDB_API_KEY) return null
   try {
-    const data = await fetchJson(`${OMDB_URL}?i=${imdbId}&apikey=${OMDB_API_KEY}`)
+    const data = await fetchJson(`${OMDB_URL}?i=${imdbId}&apikey=${OMDB_API_KEY}`, ms)
     if (!data || data.Response === 'False') return null
 
     const imdb = Number(data.imdbRating)
@@ -56,6 +57,47 @@ async function getOmdbRatings(imdbId) {
   } catch {
     return null
   }
+}
+
+const imdbSoloMem = new Map() // imdbId -> { imdb, ts }
+
+// 轻量 IMDb 评分（搜索下拉批量补分用）：只打 OMDB 一次接口，绝不触发 RT 网页抓取。
+// 优先复用详情页完整评分缓存文件，再查独立轻量缓存，避免污染完整缓存结构。
+export async function getImdbScore(imdbId) {
+  if (!/^tt\d+$/.test(String(imdbId || ''))) return null
+  const now = Date.now()
+  const mem = imdbSoloMem.get(imdbId)
+  if (mem && now - mem.ts < (mem.imdb != null ? 7 * 86400000 : FAIL_TTL)) return mem.imdb
+
+  try {
+    const full = JSON.parse(await readFile(path.join(CACHE_DIR, `${imdbId}.json`), 'utf8'))
+    if (full.v >= CACHE_VERSION && typeof full.imdb === 'number' && full.imdb > 0) {
+      imdbSoloMem.set(imdbId, { imdb: full.imdb, ts: now })
+      return full.imdb
+    }
+  } catch {}
+
+  const soloDir = path.join(CACHE_DIR, 'imdb-only')
+  try {
+    const solo = JSON.parse(await readFile(path.join(soloDir, `${imdbId}.json`), 'utf8'))
+    if (solo.v === 1) {
+      const ttl = solo.imdb != null ? 7 * 86400000 : FAIL_TTL
+      if (now - (solo.ts || 0) < ttl) {
+        imdbSoloMem.set(imdbId, { imdb: solo.imdb, ts: now })
+        return solo.imdb
+      }
+    }
+  } catch {}
+
+  const omdb = await getOmdbRatings(imdbId, 8000)
+  const imdb = omdb?.imdb ?? null
+  imdbSoloMem.set(imdbId, { imdb, ts: Date.now() })
+  if (imdbSoloMem.size > 2000) imdbSoloMem.delete(imdbSoloMem.keys().next().value)
+  try {
+    await mkdir(soloDir, { recursive: true })
+    await writeFile(path.join(soloDir, `${imdbId}.json`), JSON.stringify({ v: 1, imdb, ts: Date.now() }), 'utf8')
+  } catch {}
+  return imdb
 }
 
 export async function getRatings(imdbId, title, year) {

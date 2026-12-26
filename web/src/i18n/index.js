@@ -7,6 +7,10 @@ const EVENT = 'lumenframe:lang-change'
 
 const DICTS = { en, zh }
 
+// 中文暂未优化，先隐藏中英切换并锁定英文（顶栏切换 + 移动抽屉切换 + 首次语言弹窗均关闭）。
+// 恢复时改回 true 即可，全部功能原样保留。
+export const LANG_SWITCH_ENABLED = false
+
 // 浏览器语言探测结果（zh / en）。首次访问弹出语言偏好选择时用它作为「推荐」项。
 function suggestedLang() {
   return navigator.language?.startsWith('zh') ? 'zh' : 'en'
@@ -23,8 +27,10 @@ function hasStoredLang() {
   }
 }
 
-// 首次访问按浏览器语言探测中/英，之后以用户选择为准
+// 首次访问按浏览器语言探测中/英，之后以用户选择为准；
+// 中文暂搁置期间强制英文，忽略 localStorage 里遗留的 'zh' 与浏览器语言。
 function detectLang() {
+  if (!LANG_SWITCH_ENABLED) return 'en'
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
     if (saved === 'en' || saved === 'zh') return saved
@@ -57,6 +63,7 @@ function onStorage() {
 }
 
 function setLang(next) {
+  if (!LANG_SWITCH_ENABLED) return
   if (next !== 'en' && next !== 'zh') return
   lang = next
   try {

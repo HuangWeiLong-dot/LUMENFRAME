@@ -5,7 +5,7 @@
     <title>LUMENFRAME</title>
     <script>
       // GitHub Pages / Nginx 共用的 SPA 深链回退。
-      // 对任何无法在磁盘上找到的路径（/movie/...、/library、以及所有子路径），
+      // 对任何无法在磁盘上找到的路径（/movie/...、/discover、以及所有子路径），
       // 都把完整路径编码到 _spa 查询参数里，然后跳回根路径。
       // index.html 里的脚本会再把干净 URL 还原回来。
       ;(function () {
@@ -28,7 +28,7 @@
           // 段表漏一个一级路由段就会出大事：/discover/tv 曾因缺 'discover' 把
           // 'tv' 误判成仓库前缀，根被算成 /discover/，跳过去的 /discover/?_spa=...
           // 又不是磁盘资产，再次进 404.html —— 每跳一层嵌套一次，死循环。
-          var KNOWN = { movie: 1, tv: 1, person: 1, genre: 1, discover: 1, library: 1, assets: 1, api: 1, filmgrab: 1, 'card-studio': 1 }
+          var KNOWN = { movie: 1, tv: 1, person: 1, genre: 1, discover: 1, assets: 1, api: 1, filmgrab: 1, 'card-studio': 1 }
           var segs = path.split('/')
           // segs[0] 恒为空串，从 1 开始
           for (var i = 1; i < segs.length; i++) {

@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import SmartImage from './SmartImage'
-import StatusBadge from './StatusBadge'
 import NavLink from './NavLink'
 import { apiUrlWithLang, posterUrl } from '../api'
 import { titleUrl } from '../routes'
@@ -30,7 +29,6 @@ function TitleCard({ item, kind }) {
             {t('common.noPoster')}
           </div>
         )}
-        <StatusBadge kind={kind} id={item.id} size="md" />
       </div>
       <p className="line-clamp-2 text-xs font-medium leading-tight text-zinc-900">
         {item.title}
@@ -43,7 +41,7 @@ function TitleCard({ item, kind }) {
   )
 }
 
-export default function GenrePage({ kind, genreId, genreName, isInLikes, toggleLike, onBack }) {
+export default function GenrePage({ kind, genreId, genreName, onBack }) {
   const { t, apiLang } = useI18n()
   const [items, setItems] = useState([])
   const [page, setPage] = useState(1)
@@ -134,27 +132,6 @@ export default function GenrePage({ kind, genreId, genreName, isInLikes, toggleL
       </button>
 
       <div className="relative mt-4">
-        <button
-          onClick={() => {
-            if (isInLikes('genre', genreId)) {
-              toggleLike('genre', genreId)
-            } else {
-              toggleLike('genre', genreId, {
-                name: displayName || t('genre.genre'),
-                kind,
-              })
-            }
-          }}
-          aria-label={isInLikes('genre', genreId) ? t('common.removeFromLikes') : t('common.addToLikes')}
-          title={isInLikes('genre', genreId) ? t('common.removeFromLikes') : t('common.addToLikes')}
-          className={`absolute -top-2 right-0 z-10 flex h-8 w-8 items-center justify-center transition hover:opacity-70 ${
-            isInLikes('genre', genreId) ? 'text-red-500' : 'text-zinc-300 hover:text-zinc-500'
-          }`}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill={isInLikes('genre', genreId) ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
-          </svg>
-        </button>
         <h1 className="text-3xl font-bold uppercase tracking-tight text-zinc-900 sm:text-4xl">
           {displayName || t('genre.genre')}
         </h1>

@@ -1,4 +1,7 @@
-import { useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
+
+// 详情页整页展开模式下由外层 Provider 注入 true，让内部所有区块初始即展开（用户仍可手动收起）。
+export const ExpandAllContext = createContext(false)
 
 // 可折叠结果区：整行标题可点击，右侧可放额外操作（如外链）。
 // count 以小圆徽展示结果数量；defaultOpen 控制初始展开。
@@ -22,7 +25,16 @@ export default function CollapsibleSection({
   onCollapse,
   children,
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const expandAll = useContext(ExpandAllContext)
+  const initialOpen = defaultOpen || expandAll
+  const [open, setOpen] = useState(initialOpen)
+
+  // 初始即展开时补发一次懒加载回调（在线播放源 onOpen、FilmGrab everOpened 都靠它触发）
+  useEffect(() => {
+    if (initialOpen && onOpen) onOpen()
+    // 只在挂载时按初始展开触发一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const toggle = () => {
     const next = !open

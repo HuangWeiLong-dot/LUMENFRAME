@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import CollapsibleSection from './CollapsibleSection'
 import SmartImage from './SmartImage'
 import { FILMGRAB_BASE, downloadImage } from '../api'
 import { useI18n } from '../i18n'
+import { useSharePick } from '../sharePick'
 
 // 开发态默认走 Vite 的 /filmgrab 代理；公网构建只有配置了 VITE_FILMGRAB_BASE 才启用
 // （FilmGrab 不接受爬取，请仅在自有/可信服务器上开启）
@@ -19,6 +21,8 @@ const thumbOf = (u) => `${u}&s=thumb`
 
 export default function FilmGrabShots({ movie, selected, onSelect }) {
   const { t } = useI18n()
+  // 接触印样编辑中：ON CARD 表示「已在印样里」，且左侧选中格子后点这里直接替换那一格
+  const sharePick = useSharePick()
   // FilmGrab 只认英文片名：中文界面下必须用 title_en，否则拿「盗梦空间」去搜永远 0 条
   // （实测 count=0，页面显示「暂无该片的剧照」——不是站点没收录，是名字搜错了）。
   // 与 Torrents / Subtitles / TasteDive / AlsoLiked 同一套规则。
@@ -27,6 +31,9 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
   const title = movie?.title // alt / 下载文件名用本地化片名
   const year = movie?.year || ''
   const [shots, setShots] = useState([])
+  const [sources, setSources] = useState([])
+  const [groups, setGroups] = useState({})
+  const [filter, setFilter] = useState('all')
   const [status, setStatus] = useState('loading') // loading | done | error
   const [active, setActive] = useState(null) // 灯箱当前图片
   // 展开过之后才挂载网格。折叠态下 CollapsibleSection 的子树**始终挂载**（0fr + overflow-hidden），
@@ -50,10 +57,17 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
     let alive = true
     setStatus('loading')
     setShots([])
+    setSources([])
+    setGroups({})
+    setFilter('all')
 
     const timer = setTimeout(() => {
-      const qs = `movie=${encodeURIComponent(queryTitle)}&year=${encodeURIComponent(year)}`
-      fetch(listUrl(qs))
+      const params = new URLSearchParams({ movie: queryTitle })
+      if (year) params.set('year', String(year))
+      if (typeof movie?.imdb_id === 'string' && /^tt\d+$/.test(movie.imdb_id)) {
+        params.set('imdb_id', movie.imdb_id)
+      }
+      fetch(listUrl(params.toString()))
         .then((r) => {
           if (!r.ok) throw new Error(`HTTP ${r.status}`)
           return r.json()
@@ -61,6 +75,12 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
         .then((data) => {
           if (!alive) return
           setShots((data.screenshots || []).map(rewrite))
+          setSources(data.sources || [])
+          const grouped = {}
+          for (const [sid, urls] of Object.entries(data.groups || {})) {
+            grouped[sid] = urls.map(rewrite)
+          }
+          setGroups(grouped)
           setStatus('done')
         })
         .catch(() => {
@@ -72,7 +92,10 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
       alive = false
       clearTimeout(timer)
     }
-  }, [queryTitle, year])
+  }, [queryTitle, year, movie?.imdb_id])
+
+  const visibleShots = filter === 'all' ? shots : (groups[filter] || [])
+  const activeSources = sources.filter((s) => s.count > 0)
 
   // 关闭灯箱：Esc
   useEffect(() => {
@@ -102,22 +125,17 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
     )
   }
 
-  const headerAction = (
-    <a
-      href="https://film-grab.com"
-      target="_blank"
-      rel="noreferrer"
-      className="shrink-0 text-xs text-zinc-600 underline-offset-2 hover:underline"
-    >
-      {t('filmGrab.via')}
-    </a>
-  )
+  const headerAction = activeSources.length > 0 ? (
+    <span className="shrink-0 text-[10px] uppercase tracking-[0.16em] text-zinc-600">
+      {activeSources.map((s) => s.name).join(' · ')}
+    </span>
+  ) : null
 
   return (
     <>
     <CollapsibleSection
       title={t('filmGrab.title')}
-      count={shots.length}
+      count={visibleShots.length}
       action={headerAction}
       onOpen={() => setEverOpened(true)}
     >
@@ -135,6 +153,38 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
 
       {status === 'done' && shots.length > 0 && everOpened && (
         <>
+          {activeSources.length > 1 && (
+            <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label={t('filmGrab.via')}>
+              <button
+                type="button"
+                onClick={() => setFilter('all')}
+                aria-pressed={filter === 'all'}
+                className={`border px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] transition ${
+                  filter === 'all'
+                    ? 'border-paper bg-paper text-ink'
+                    : 'border-zinc-300 text-zinc-600 hover:border-zinc-500 hover:text-zinc-900'
+                }`}
+              >
+                {t('filmGrab.allSources')} {shots.length}
+              </button>
+              {activeSources.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setFilter(s.id)}
+                  aria-pressed={filter === s.id}
+                  className={`border px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] transition ${
+                    filter === s.id
+                      ? 'border-paper bg-paper text-ink'
+                      : 'border-zinc-300 text-zinc-600 hover:border-zinc-500 hover:text-zinc-900'
+                  }`}
+                >
+                  {s.name} {s.count}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* 选中态是两条 inset 描边，都画在图片**内部** —— 外描边会被 CollapsibleSection
               的 overflow-hidden 裁掉（最左/最右一列正好和网格同宽）。
                 外圈 2px 黑：inset-ring-2 inset-ring-black（box-shadow 列表里排在前面 = 画在上层）
@@ -144,12 +194,12 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
               之前，即画在黑圈**之上**，会在黑边与图片之间凿出一条白缝。 */}
           <p className="mb-3 text-xs text-zinc-700">{t('filmGrab.tapForCard')}</p>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3">
-            {shots.map((src, i) => {
+            {visibleShots.map((src, i) => {
               // 失败集合按 SmartImage 拿到的那个地址记（也就是缩略图地址），
               // 不是这里原图的那个 —— 用 src 去查会永远查不到，格子就收不掉。
               const thumbSrc = thumbOf(src)
               if (failed.has(thumbSrc)) return null
-              const isSelected = selected === src
+              const isSelected = sharePick ? sharePick.isOnCard(src) : selected === src
               return (
                 <div
                   key={src}
@@ -180,7 +230,13 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
                   {/* 选中/取消选中：覆盖整格的透明按钮，压在图片之上 */}
                   <button
                     type="button"
-                    onClick={() => onSelect(isSelected ? null : src)}
+                    onClick={() => {
+                      if (sharePick) {
+                        if (sharePick.pick(src)) return
+                        if (isSelected) return
+                      }
+                      onSelect(isSelected ? null : src)
+                    }}
                     className="absolute inset-0 h-full w-full"
                     aria-label={isSelected ? t('filmGrab.removeFromCard') : t('filmGrab.useOnCard')}
                   />
@@ -213,17 +269,32 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
       )}
     </CollapsibleSection>
 
-      {active != null && (
+      {/* 灯箱挂到 body：祖先 .lf-mode-swap / .lf-pull-layer 带有 transform，
+          会让 fixed 相对它们定位并被右栏的 overflow 裁掉，只有 portal 才能真正铺满整页 */}
+      {active != null && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
+          className="fixed inset-0 z-[1500] flex items-center justify-center bg-black/90 p-4"
           onClick={() => setActive(null)}
+          role="dialog"
+          aria-modal="true"
         >
           <img
             src={active}
             alt={`${title} still`}
             crossOrigin="anonymous"
-            className="max-h-[90vh] max-w-[92vw] object-contain"
+            className="max-h-[90dvh] max-w-[92vw] object-contain"
           />
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); setActive(null) }}
+            aria-label="Close"
+            className="absolute right-4 top-4 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-sm transition hover:bg-white/30"
+          >
+            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); downloadImage(active, `${title} - still.jpg`) }}
@@ -236,7 +307,8 @@ export default function FilmGrabShots({ movie, selected, onSelect }) {
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
           </button>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   )

@@ -35,9 +35,9 @@ export function genreUrl(kind, id, name) {
   return `${BASE_PATH}genre/${kind}/${id}${slug ? `-${slug}` : ''}`
 }
 
-export function libraryUrl() {
-  return `${BASE_PATH}library`
-}
+// 发现页暂时下线（样式尚未改版，暂不对外展示）：false 时隐藏顶栏与抽屉入口，
+// 并把直接访问 /discover 的流量重定向回首页；新版做好后改回 true 即可完整恢复。
+export const DISCOVER_ENABLED = false
 
 // 筛选发现页：{BASE}discover（可选 /movie|/tv 标注当前标签，筛选条件不进 URL）
 export function discoverUrl(kind) {
@@ -60,10 +60,6 @@ export function parsePersonRoute() {
 export function parseGenreRoute() {
   const m = window.location.pathname.match(/\/genre\/(movie|tv)\/(\d+)(?:-.*)?\/?$/)
   return m ? { kind: m[1], id: Number(m[2]) } : null
-}
-
-export function parseLibraryRoute() {
-  return /\/library\/?$/.test(window.location.pathname)
 }
 
 // 从当前 location 解析筛选发现页；非该页返回 null，命中返回 { kind }

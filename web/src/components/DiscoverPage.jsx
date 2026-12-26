@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import SmartImage from './SmartImage'
-import StatusBadge from './StatusBadge'
 import NavLink from './NavLink'
 import { ShimmerBlock } from './Skeleton'
 import { apiUrlWithLang, posterUrl } from '../api'
@@ -67,7 +66,6 @@ function DiscoverCard({ item }) {
             {t('common.noPoster')}
           </div>
         )}
-        <StatusBadge kind={item.kind} id={item.id} size="md" />
       </div>
       <p className="line-clamp-2 text-xs font-medium leading-tight text-zinc-900">
         {item.title}

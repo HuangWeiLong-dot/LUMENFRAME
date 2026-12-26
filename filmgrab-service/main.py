@@ -3,10 +3,12 @@
 main.py — FilmGrab 截图服务端代理（FastAPI）
 
 接口：
-  GET /api/screenshots?movie=<电影名>
-      返回该电影的截图列表，图片地址已包装成 /api/proxy?url=...
-  GET /api/proxy?url=<FilmGrab 图片原始地址（URL 编码）>
-      校验域名白名单后实时转发图片二进制，不落地存储。
+  GET /api/screenshots?movie=<电影名>&year=<年份>&imdb_id=<IMDb ID>&sources=<可选来源>
+      多来源聚合剧照（默认 Flim.ai / TMDB / FilmGrab，均无水印；
+      可选 dvdbeaver / moviestillsdb），返回 screenshots 列表及 sources / groups 来源明细，
+      图片地址包装为 /api/proxy?url=...
+  GET /api/proxy?url=<上游图片原始地址（URL 编码）>&s=thumb|full
+      校验白名单域名后实时转发图片二进制，不落地存储。
   GET /api/trailer?movie=<电影名>&year=<年份，可选>
       经 YouTube Data API v3 搜索官方预告片（结果缓存 7 天）。
   GET /api/comments?videoId=<YouTube 视频 ID>&max=<条数>
@@ -27,7 +29,7 @@ Torrent-Api-py 整合路由（前缀 /api/torrent/v1）：
   - 截图列表内存缓存（默认 6 小时），避免重复抓取
   - 图片二进制内存缓存（默认 1 小时、最多 120 张），LRU 淘汰
   - 图片代理并发限制（asyncio.Semaphore，默认 8）
-  - 白名单：只允许代理 film-grab.com / www.film-grab.com 的 /wp-content/uploads/ 图片
+  - 白名单：只允许代理 Flim.ai / TMDB / FilmGrab / DVDBeaver / MovieStillsDB 的图片路径
   - 仅个人学习使用：FilmGrab 不接受爬取，请勿公开分发或商业化；图片版权归电影公司所有。
 
 启动：
@@ -68,6 +70,7 @@ from fastapi import FastAPI, Query, HTTPException, Response, Depends
 from fastapi.middleware.cors import CORSMiddleware
 
 import filmgrab_scraper as fg
+import stills_sources as ss
 import youtube_service as yt
 
 # Torrent-Api-py 整合：必须在 _load_dotenv() 之后导入，
@@ -166,30 +169,39 @@ def _img_cache_set(key, content, content_type):
 async def screenshots(
     movie: str = Query(..., min_length=1, description="电影名称"),
     year: Optional[str] = Query(None, description="上映年份，用于区分同名翻拍版"),
+    imdb_id: Optional[str] = Query(None, description="IMDb ID（tt 开头），用于精确匹配"),
+    sources: Optional[str] = Query(None, description="逗号分隔的来源 ID，缺省聚合全部"),
 ):
-    """获取某部电影的截图列表（图片地址为本站代理 URL）。"""
+    """多来源聚合电影剧照（Flim.ai / TMDB / FilmGrab / DVDBeaver / MovieStillsDB）。"""
     name = movie.strip()
-    # 年份参与缓存键，避免同名电影（如 Dune 1984/2021）互相串缓存
-    cache_key = f"{name.lower()}|{year or ''}"
+    # 年份 / IMDb ID / 来源共同组成缓存键，避免同名电影或不同来源串缓存
+    cache_key = f"{name.lower()}|{year or ''}|{imdb_id or ''}|{sources or ''}"
 
     cached = _list_cache_get(cache_key)
     if cached is not None:
         return cached
 
-    # requests 是同步库，放到线程池执行，避免阻塞事件循环
-    data = await asyncio.to_thread(fg.fetch_screenshots, name, year)
+    src_filter = [s.strip() for s in sources.split(",")] if sources else None
+    try:
+        data = await asyncio.to_thread(ss.aggregate, name, year, imdb_id, src_filter)
+    except Exception as exc:
+        logger.warning("剧照聚合异常 %s: %s", name, exc)
+        data = {"items": [], "sources": []}
 
-    proxied = [
-        "/api/proxy?url=" + quote(u, safe="")
-        for u in data["screenshots"]
-    ]
+    items = data.get("items") or []
+    proxied = ["/api/proxy?url=" + quote(it["url"], safe="") for it in items]
+    groups = {}
+    for it, p in zip(items, proxied):
+        groups.setdefault(it["source"], []).append(p)
     result = {
-        "movie": data["movie"],
-        "page_title": data["page_title"],
+        "movie": name,
+        "page_title": None,
         "count": len(proxied),
         "screenshots": proxied,
+        "sources": data.get("sources") or [],
+        "groups": groups,
     }
-    # 空结果不缓存太久，避免站点短暂异常被长期缓存（这里干脆不缓存空结果）
+    # 空结果不缓存，避免站点短暂异常被长期缓存
     if result["count"] > 0:
         _list_cache_set(cache_key, result)
     return result
@@ -208,13 +220,13 @@ async def proxy(
     这是那一片格子加载慢、加载不完的直接原因。
     抓不到缩略图就回退原图并照常返回 —— 少一张缩略图不该让一格留空。
     """
-    # 白名单校验：拒绝非 FilmGrab 域名/非图片路径，防止被当作任意开放代理
-    if not fg.is_allowed_image_url(url):
-        raise HTTPException(status_code=403, detail="only FilmGrab image URLs are allowed")
+    # 白名单校验：仅允许 4 个已接入来源的图片路径，防止被当作任意开放代理
+    if not ss.is_allowed_image_url(url):
+        raise HTTPException(status_code=403, detail="only allowed stills image URLs are permitted")
 
     # 实际抓取的地址（缩略图推导不出版本就是原图），它同时是缓存的键：
     # 同一张图的两种尺寸各存一份，互不覆盖。
-    fetch_url = (fg.thumb_variant(url) if s == "thumb" else None) or url
+    fetch_url = (ss.thumb_variant(url) if s == "thumb" else None) or url
 
     cached = _img_cache_get(fetch_url)
     if cached is not None:
@@ -222,19 +234,23 @@ async def proxy(
         return Response(
             content=content,
             media_type=content_type,
-            headers={"Cache-Control": "public, max-age=86400", "X-Cache": "HIT"},
+            headers={
+                "Cache-Control": "public, max-age=86400",
+                "X-Cache": "HIT",
+                "X-Stills-Source": ss.source_of(fetch_url),
+            },
         )
 
     async with PROXY_SEMAPHORE:
         try:
-            content, content_type = await asyncio.to_thread(fg.fetch_image, fetch_url)
+            content, content_type = await asyncio.to_thread(ss.fetch_image, fetch_url)
         except Exception as exc:
             if fetch_url == url:
                 logger.warning("图片代理失败 %s: %s", url, exc)
                 raise HTTPException(status_code=502, detail="failed to fetch upstream image")
             logger.warning("缩略图不可用，回退原图 %s: %s", fetch_url, exc)
             try:
-                content, content_type = await asyncio.to_thread(fg.fetch_image, url)
+                content, content_type = await asyncio.to_thread(ss.fetch_image, url)
             except Exception as exc2:
                 logger.warning("图片代理失败 %s: %s", url, exc2)
                 raise HTTPException(status_code=502, detail="failed to fetch upstream image")
@@ -244,7 +260,11 @@ async def proxy(
     return Response(
         content=content,
         media_type=content_type,
-        headers={"Cache-Control": "public, max-age=86400", "X-Cache": "MISS"},
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Cache": "MISS",
+            "X-Stills-Source": ss.source_of(fetch_url),
+        },
     )
 
 

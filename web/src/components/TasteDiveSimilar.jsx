@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import CollapsibleSection from './CollapsibleSection'
 import SmartImage from './SmartImage'
-import StatusBadge from './StatusBadge'
 import NavLink from './NavLink'
 import { apiUrlWithLang, posterFor } from '../api'
 import { titleUrl } from '../routes'
@@ -102,7 +101,6 @@ export default function TasteDiveSimilar({ movie, embed = false }) {
                     alt={m.title}
                     className="h-full w-full"
                   />
-                  <StatusBadge kind={itemKind} id={itemId} size="md" />
                 </div>
                   <p className="mt-1 truncate text-xs font-medium text-zinc-800 group-hover:text-black">
                     {m.title}

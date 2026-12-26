@@ -1,31 +1,6 @@
 import { useEffect, useState } from 'react'
-import { useI18n } from '../i18n'
-import { isSupabaseConfigured } from '../supabase'
-import { useAuth, openModal } from '../auth/store'
-import { useSyncStatus } from '../sync/engine'
-import AuthModal from './AuthModal'
-
-// 同步状态圆点：灰=空闲、黑闪=同步中、红=失败、琥珀=有一批删除被熔断扣下（待确认）
-// onDark：账号块是黑底，空闲/同步中两态在黑底上不可见，换成浅色（红/琥珀两态黑底白底通用）
-function SyncDot({ state, onDark = false }) {
-  return (
-    <span
-      className={`inline-block h-[6px] w-[6px] shrink-0 ${
-        state === 'syncing'
-          ? onDark
-            ? 'animate-pulse bg-white'
-            : 'animate-pulse bg-black'
-          : state === 'error'
-            ? 'bg-red-500'
-            : state === 'guard'
-              ? 'bg-amber-500'
-              : onDark
-                ? 'bg-zinc-500'
-                : 'bg-zinc-300'
-      }`}
-    />
-  )
-}
+import { useI18n, LANG_SWITCH_ENABLED } from '../i18n'
+import { DISCOVER_ENABLED } from '../routes'
 
 const REFERENCES = [
   { name: 'Film Art Gallery', url: 'https://filmartgallery.com' },
@@ -49,11 +24,58 @@ const API_SOURCES = [
   { name: 'ShotOnWhat?', url: 'https://shotonwhat.com' },
 ]
 
-export default function Header({ onHome, onLibrary, onDiscover }) {
+function ArrowIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7 17L17 7" />
+      <path d="M7 7h10v10" />
+    </svg>
+  )
+}
+
+function SectionHead({ label, count }) {
+  return (
+    <div className="mb-3 flex items-center gap-3">
+      <span className="text-[9px] uppercase tracking-[0.32em] text-paper/55">{label}</span>
+      <span className="text-[9px] tabular-nums text-paper/30">{String(count).padStart(2, '0')}</span>
+    </div>
+  )
+}
+
+function RefRow({ name, url, index }) {
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="group flex items-center gap-4 border-b border-paper/10 py-3 text-[13px] text-paper/70 transition hover:text-paper"
+    >
+      <span className="w-6 shrink-0 text-[10px] tabular-nums tracking-[0.12em] text-paper/30 transition group-hover:text-paper">
+        {String(index + 1).padStart(2, '0')}
+      </span>
+      <span className="flex-1">{name}</span>
+      <span className="text-paper/30 transition group-hover:translate-x-0.5 group-hover:text-paper">
+        <ArrowIcon />
+      </span>
+    </a>
+  )
+}
+
+export default function Header({ view = 'home', onHome, onDiscover }) {
   const [open, setOpen] = useState(false)
+  const [scrolled, setScrolled] = useState(false)
   const { t, lang, setLang } = useI18n()
-  const auth = useAuth()
-  const sync = useSyncStatus()
+
+  // 首页顶部时透明叠在主视觉上；滚过一段或进入内页后变成纸色实底。
+  // 详情页 / 人物页是整屏暗场舞台（不滚动），顶栏始终透明、纸白字标。
+  const overlay = (view === 'home' && !scrolled) || view === 'movie' || view === 'person'
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 48)
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [view])
 
   // 锁定背景滚动
   useEffect(() => {
@@ -61,239 +83,206 @@ export default function Header({ onHome, onLibrary, onDiscover }) {
     return () => { document.body.style.overflow = '' }
   }, [open])
 
+  // Esc 关闭抽屉
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+
+  const textBase = overlay ? 'text-paper' : 'text-ink'
+  const mutedBase = overlay ? 'text-paper/60' : 'text-ink/50'
+  const hoverBase = overlay ? 'hover:text-white' : 'hover:text-ink'
+  const borderBase = overlay ? 'border-paper/20' : 'border-line'
+
   return (
     <>
       <header
-        className="fixed top-0 left-0 right-0 z-[1000] flex items-center justify-between bg-white/70 px-4 py-3 backdrop-blur-md backdrop-saturate-150 sm:px-6 sm:py-4"
+        className={`fixed inset-x-0 top-0 z-[1000] transition-[background-color,border-color,color] duration-500 ${
+          overlay
+            ? 'border-b border-transparent bg-transparent'
+            : 'border-b border-line bg-paper/92 backdrop-blur-md'
+        }`}
       >
-        {/* 左侧 Logo（Pin 收藏栏已独立为左侧固定抽屉：components/PinnedDrawer.jsx） */}
-        <div className="flex items-center gap-2">
-          <button
-            onClick={onHome}
-            className="text-base font-bold uppercase tracking-[0.12em] text-black transition hover:opacity-60 sm:text-lg sm:tracking-[0.15em]"
-          >
-            LUMENFRAME
-          </button>
-        </div>
-
-        {/* 右侧：桌面 Library + 账号 + 语言 + References + 移动端汉堡 */}
-        <div className="flex items-center gap-3">
-          <button
-            onClick={onDiscover}
-            className="hidden text-xs uppercase tracking-[0.2em] text-black transition hover:opacity-60 sm:block"
-          >
-            {t('header.discover')}
-          </button>
-          <button
-            onClick={onLibrary}
-            className="hidden text-xs uppercase tracking-[0.2em] text-black transition hover:opacity-60 sm:block"
-          >
-            {t('header.library')}
-          </button>
-          {/* 账号：黑底反白，全站唯一的高对比块，未登录时就是「登录」按钮。
-              未配置 Supabase 时整块不渲染（同 Film Stills 区块的自隐藏约定） */}
-          {isSupabaseConfigured && (
+        <div className={`relative mx-auto flex h-16 max-w-[1560px] items-center justify-between px-5 sm:h-[72px] sm:px-8 lg:px-12 ${textBase}`}>
+          {/* 左侧导航 */}
+          <nav className="flex items-center gap-5 sm:gap-8">
             <button
-              onClick={() => openModal('signin')}
-              title={auth.user ? auth.username || auth.user.email : t('account.signIn')}
-              className="hidden max-w-[11rem] items-center gap-2 bg-black px-3 py-2 text-xs uppercase tracking-[0.2em] text-white transition hover:bg-zinc-800 sm:flex"
+              type="button"
+              onClick={() => setOpen(true)}
+              aria-label={t('header.openMenu')}
+              className={`flex h-8 w-8 -ml-2 items-center justify-center transition sm:hidden ${hoverBase}`}
             >
-              <span className="truncate">
-                {auth.user ? auth.username || auth.user.email.split('@')[0] : t('account.signIn')}
-              </span>
-              {auth.user && <SyncDot state={sync.state} onDark />}
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                <line x1="3" y1="7" x2="21" y2="7" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <line x1="3" y1="17" x2="21" y2="17" />
+              </svg>
             </button>
-          )}
-          {/* 语言切换：≥ sm 在顶栏右侧一格；< sm 收进右侧滑块里（见下方 nav 的 Language 行） */}
-          <div
-            role="group"
-            aria-label={t('header.switchLang')}
-            className="hidden items-center sm:flex"
-          >
-            {['en', 'zh'].map((code) => (
+            {DISCOVER_ENABLED && (
               <button
-                key={code}
                 type="button"
-                onClick={() => setLang(code)}
-                aria-pressed={lang === code}
-                className={`flex h-7 min-w-[32px] items-center justify-center px-2 text-[10px] font-semibold uppercase tracking-[0.15em] transition ${
-                  lang === code
-                    ? 'bg-black text-white'
-                    : 'text-zinc-600 hover:bg-zinc-100 hover:text-black'
-                }`}
+                onClick={onDiscover}
+                className={`hidden text-[11px] uppercase tracking-[0.24em] transition sm:block ${hoverBase}`}
               >
-                {/* zh 那一格显示「中」：用系统字体（理由同 LanguagePicker 与 index.css 的
-                    .font-system-cjk）。这一格在英文界面下也是首屏可见的汉字，
-                    字面量 '中' 只落在 Noto Sans SC 的一个 subset 里，仅此一个字形就会拉下 75.3 KiB。
-                    字重显式给 700，不继承按钮的 font-semibold(600)。 */}
-                <span className={code === 'zh' ? 'font-system-cjk font-bold' : ''}>
-                  {code === 'en' ? t('lang.en') : t('lang.zh')}
-                </span>
+                {t('header.discover')}
               </button>
-            ))}
-          </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              className={`hidden text-[11px] uppercase tracking-[0.24em] transition sm:block ${hoverBase}`}
+            >
+              {t('header.references')}
+            </button>
+          </nav>
+
+          {/* 中间字标：Jost 几何无衬线、宽字距，像经典电影片头字卡 */}
           <button
-            onClick={() => setOpen(true)}
-            className="hidden text-xs uppercase tracking-[0.2em] text-black transition hover:opacity-60 sm:block"
+            type="button"
+            onClick={onHome}
+            className="absolute left-1/2 -translate-x-1/2 font-serif text-[19px] font-medium uppercase leading-none tracking-[0.2em] transition hover:opacity-60 sm:text-[22px] sm:tracking-[0.24em]"
           >
-            {t('header.references')}
+            Lumenframe
           </button>
-          <button
-            onClick={() => setOpen(true)}
-            aria-label={t('header.openMenu')}
-            className="flex h-8 w-8 items-center justify-center text-black transition hover:opacity-60 sm:hidden"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <line x1="3" y1="7" x2="21" y2="7" />
-              <line x1="3" y1="12" x2="21" y2="12" />
-              <line x1="3" y1="17" x2="21" y2="17" />
-            </svg>
-          </button>
+
+          {/* 右侧：语言切换（中文暂搁置期隐藏） */}
+          {LANG_SWITCH_ENABLED && (
+            <div
+              role="group"
+              aria-label={t('header.switchLang')}
+              className="flex items-center gap-1.5 text-[10px] uppercase tracking-[0.18em]"
+            >
+              {['en', 'zh'].map((code, i) => (
+                <span key={code} className="flex items-center gap-1.5">
+                  {i > 0 && <span className={mutedBase}>/</span>}
+                  <button
+                    type="button"
+                    onClick={() => setLang(code)}
+                    aria-pressed={lang === code}
+                    className={`transition ${
+                      lang === code ? 'opacity-100' : `opacity-50 ${hoverBase}`
+                    } ${code === 'zh' ? 'font-system-cjk font-bold tracking-normal' : ''}`}
+                  >
+                    {code === 'en' ? t('lang.en') : t('lang.zh')}
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </header>
 
-      {/* 右侧 References 滑块 */}
+      {/* 遮罩 */}
       <div
         onClick={() => setOpen(false)}
-        className={`fixed inset-0 z-[1001] bg-black/30 transition-opacity duration-300 ${
+        className={`fixed inset-0 z-[1001] bg-black/65 backdrop-blur-[3px] transition-opacity duration-300 ${
           open ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
       />
+
+      {/* 右侧抽屉：暗场文艺质感，与详情页舞台一致；导航 + API 来源 + References */}
       <aside
-        className={`fixed top-0 right-0 z-[1002] h-full w-80 max-w-[85vw] bg-white shadow-2xl transition-transform duration-300 ease-out ${
+        aria-hidden={!open}
+        className={`fixed right-0 top-0 z-[1002] flex h-full w-[24rem] max-w-[88vw] flex-col border-l border-paper/15 bg-[#141310]/97 text-paper shadow-[-32px_0_80px_rgba(0,0,0,0.7)] backdrop-blur-xl transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           open ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
-        <div className="flex items-center justify-between px-6 py-5 border-b border-zinc-200">
-          <span className="text-xs uppercase tracking-[0.25em] text-zinc-500">{t('header.references')}</span>
+        <div className="film-grain pointer-events-none absolute inset-0" />
+
+        <div className="relative flex items-start justify-between border-b border-paper/12 px-7 pb-6 pt-7">
+          <div>
+            <span className="text-[9px] uppercase tracking-[0.34em] text-paper/45">Lumenframe / Index</span>
+            <h2 className="mt-3 font-serif text-[26px] font-medium uppercase tracking-[0.16em] text-paper">
+              {t('header.references')}
+            </h2>
+          </div>
           <button
+            type="button"
             onClick={() => setOpen(false)}
             aria-label={t('header.close')}
-            className="text-black transition hover:opacity-60"
+            className="flex h-9 w-9 items-center justify-center border border-paper/20 text-paper/75 transition hover:border-paper/55 hover:text-paper"
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           </button>
         </div>
-        <nav className="flex flex-col overflow-y-auto px-2 py-3" style={{ maxHeight: 'calc(100vh - 65px)' }}>
-          {/* 账号：< sm 时顶栏那块黑底账号按钮隐藏，改从这里进；黑底沿用顶栏那一块的样式 */}
-          {isSupabaseConfigured && (
-            <button
-              onClick={() => { setOpen(false); openModal('signin') }}
-              className="flex items-center justify-between bg-black px-4 py-3.5 text-sm text-white transition hover:bg-zinc-800"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <span className="truncate">
-                  {auth.user ? auth.username || auth.user.email : t('account.signIn')}
-                </span>
-                {auth.user && <SyncDot state={sync.state} onDark />}
-              </span>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-zinc-400">
-                <path d="M5 12h14" /><path d="m12 5 7 7-7 7" />
-              </svg>
-            </button>
-          )}
-          <button
-            onClick={() => { setOpen(false); onDiscover?.() }}
-            className="flex items-center justify-between px-4 py-3.5 text-sm text-black transition hover:bg-zinc-100"
-          >
-            <span>{t('header.discover')}</span>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-zinc-400">
-              <path d="M5 12h14" /><path d="m12 5 7 7-7 7" />
-            </svg>
-          </button>
-          <button
-            onClick={() => { setOpen(false); onLibrary?.() }}
-            className="flex items-center justify-between px-4 py-3.5 text-sm text-black transition hover:bg-zinc-100"
-          >
-            <span>{t('header.myLibrary')}</span>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-zinc-400">
-              <path d="M5 12h14" /><path d="m12 5 7 7-7 7" />
-            </svg>
-          </button>
-          {/* 语言切换：< sm 唯一的入口（≥ sm 在顶栏右侧那一格） */}
-          <div className="flex items-center justify-between px-4 py-3 text-sm text-black">
-            <span>{t('header.language')}</span>
-            <div className="flex items-center gap-1">
-              {/* zh 那一格显示「中」：同顶栏那一格，用系统字体（见其注释）。
-                  只作用于 zh 项——en 项是纯 ASCII，换成系统字体只会让 Inter 的字距变样；
-                  字重也在这里显式给 700，不继承按钮的 font-semibold(600)（见 index.css）。 */}
-              {['en', 'zh'].map((code) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => setLang(code)}
-                  aria-pressed={lang === code}
-                  className={`flex h-8 min-w-[44px] items-center justify-center border px-2 text-[11px] font-semibold uppercase tracking-[0.15em] transition ${
-                    lang === code
-                      ? 'border-black bg-black text-white'
-                      : 'border-zinc-300 text-zinc-600 hover:border-zinc-500 hover:text-black'
-                  }`}
-                >
-                  <span className={code === 'en' ? '' : 'font-system-cjk font-bold'}>
-                    {code === 'en' ? t('lang.en') : t('lang.zh')}
-                  </span>
-                </button>
-              ))}
+
+        <nav className="lf-scroll-y relative flex-1 overflow-y-auto px-7 py-7">
+          {/* 移动端导航入口 */}
+          {DISCOVER_ENABLED && (
+            <div className="mb-8 sm:hidden">
+              <button
+                type="button"
+                onClick={() => { setOpen(false); onDiscover?.() }}
+                className="flex w-full items-center justify-between border-b border-paper/12 py-3 text-left font-serif text-xl text-paper"
+              >
+                <span>{t('header.discover')}</span>
+                <ArrowIcon />
+              </button>
             </div>
+          )}
+
+          {LANG_SWITCH_ENABLED && (
+            <>
+              <p className="mb-3 text-[9px] uppercase tracking-[0.32em] text-paper/45">{t('header.language')}</p>
+              <div className="mb-9 flex items-center gap-2">
+                {['en', 'zh'].map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => setLang(code)}
+                    aria-pressed={lang === code}
+                    className={`flex h-8 min-w-[52px] items-center justify-center border px-3 text-[10px] font-semibold uppercase tracking-[0.16em] transition ${
+                      lang === code
+                        ? 'border-paper bg-paper text-ink'
+                        : 'border-paper/20 text-paper/60 hover:border-paper/55 hover:text-paper'
+                    }`}
+                  >
+                    <span className={code === 'zh' ? 'font-system-cjk font-bold' : ''}>
+                      {code === 'en' ? t('lang.en') : t('lang.zh')}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          <SectionHead label={t('header.apiSources')} count={API_SOURCES.length} />
+          <div className="mb-9">
+            {API_SOURCES.map((r, i) => (
+              <RefRow key={r.url} name={r.name} url={r.url} index={i} />
+            ))}
           </div>
-          <div className="mx-4 my-1 border-t border-zinc-100" />
-          <span className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-[0.2em] text-zinc-400">{t('header.apiSources')}</span>
-          {API_SOURCES.map((r) => (
-            <a
-              key={r.url}
-              href={r.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center justify-between px-4 py-3 text-sm text-black transition hover:bg-zinc-100"
-            >
-              <span>{r.name}</span>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-zinc-400">
-                <path d="M7 17L17 7" />
-                <path d="M7 7h10v10" />
-              </svg>
-            </a>
-          ))}
-          <div className="mx-4 my-1 border-t border-zinc-100" />
-          {REFERENCES.map((r) => (
-            <a
-              key={r.url}
-              href={r.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center justify-between px-4 py-3.5 text-sm text-black transition hover:bg-zinc-100"
-            >
-              <span>{r.name}</span>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-zinc-400">
-                <path d="M7 17L17 7" />
-                <path d="M7 7h10v10" />
-              </svg>
-            </a>
-          ))}
+
+          <SectionHead label={t('header.references')} count={REFERENCES.length} />
+          <div>
+            {REFERENCES.map((r, i) => (
+              <RefRow key={r.url} name={r.name} url={r.url} index={i} />
+            ))}
+          </div>
         </nav>
 
-        {/* 作者头像 */}
-        <div className="absolute bottom-5 right-5">
+        <div className="relative flex items-center justify-between border-t border-paper/12 px-7 py-5">
+          <span className="font-serif text-sm italic text-paper/45">Every frame tells a story.</span>
           {/* @ts-expect-error custom element */}
           <author-avatar
             src={`${import.meta.env.BASE_URL}avatar/1.jpg`}
             href="https://liveinpassion.me"
             target="_blank"
             alt="Author Avatar"
-            size="56"
+            size="36"
             style={{
               '--author-avatar-radius': '0',
-              '--author-avatar-border': '#e5e5e5',
-              '--author-avatar-border-hover': '#1a1a1a',
+              '--author-avatar-border': 'rgba(242, 238, 228, 0.25)',
+              '--author-avatar-border-hover': '#f2eee4',
             }}
           />
         </div>
       </aside>
-
-      {/* 账号弹窗放在触发按钮所在的组件里，两者不会各自漂移 */}
-      <AuthModal />
     </>
   )
 }
