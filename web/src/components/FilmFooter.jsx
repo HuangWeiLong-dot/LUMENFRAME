@@ -222,11 +222,15 @@ export default function FilmFooter({
   const counterRef = useRef(null)
   const countRef = useRef(0)
   const itemsRef = useRef([])
-  const warmedRef = useRef(new Set())
+  // 当前已给 DOM 兜底 <img> 设过 src 的展品下标：远处及时清掉，避免上百张原图同时排队下载
+  const domKeepRef = useRef(new Set())
   const glRef = useRef(null)
   const geomRef = useRef(null)
   const openRef = useRef(false)
   openRef.current = open
+  // 艺术回廊已抬起（lf-foot-engaged）：只有此时才开始拉取当前屏附近的高清原图，
+  // 详情页正常浏览时不预下载几 MB 一张的原始剧照
+  const engagedRef = useRef(false)
 
   // 轮盘状态全部放在 ref：pos 是连续位置（可为任意实数，靠 mod 首尾相接），
   // target 是目标位置（滚轮累加 / 拖拽跟随 / 松手吸附到整数），cur 用指数趋近 target。
@@ -246,13 +250,19 @@ export default function FilmFooter({
     // 让拖动过程中的「字与画面错开一点」手感更明显，松手后平滑收回
     parGain: 1,
     domGain: NaN,
+    // 指针相对屏幕中心的归一化偏移（-1..1）与平滑后的值：驱动海报流光与部分海报的整体倾斜
+    lookX: 0,
+    lookY: 0,
+    tLookX: 0,
+    tLookY: 0,
     glLast: 0,
     // 程序化滚动动画：入场快速滑到最后一张 / 点返回时快速滚回第一张
     anim: null,
     closing: false,
   })
 
-  // 由已抓到的素材构建展品列表：剧照在前（w1280 满幅），海报在后（w780 立式画框）
+  // 挂载时生成一次随机种子，保持浏览期间的混排顺序和倾斜分配稳定。
+  const [gallerySeed] = useState(() => Math.random())
   const items = useMemo(() => {
     // 尺寸信息挂在展品上：每屏的左下角标版会显示这张图自己的画幅与像素
     const stillMeta = new Map()
@@ -280,14 +290,16 @@ export default function FilmFooter({
     pushSheet(movie?.poster_path)
     for (const q of posters || []) pushSheet(q?.file_path)
     if (sheetKeys.length === 0 && detailsPoster) sheetKeys.push('__detail_poster__')
-
+    const seed = hashStr(gallerySeed + ':' + movie?.id)
+    const tiltCount = Math.round(sheetKeys.length / 4)
+    const tilted = new Set(shuffled(sheetKeys, mulberry32(seed)).slice(0, tiltCount))
     const list = []
     stillKeys.forEach((p) => {
       const meta = stillMeta.get(p)
       list.push({
         kind: 'still',
         key: `s:${p}`,
-        src: posterUrl(p, 'w1280'),
+        src: posterUrl(p, 'original'),
         w: meta?.width || 0,
         h: meta?.height || 0,
       })
@@ -296,14 +308,15 @@ export default function FilmFooter({
       const meta = sheetMeta.get(p)
       list.push({
         kind: 'sheet',
+        tilt: tilted.has(p),
         key: `p:${p}`,
         src: p === '__detail_poster__' ? detailsPoster : posterUrl(p, 'w780'),
         w: meta?.width || 0,
         h: meta?.height || 0,
       })
     })
-    return list
-  }, [movie, backdrops, posters, detailsPoster])
+    return shuffled(list, mulberry32(seed ^ 0x59af421d))
+  }, [movie, backdrops, posters, detailsPoster, gallerySeed])
   itemsRef.current = items
   countRef.current = items.length
 
@@ -423,27 +436,60 @@ export default function FilmFooter({
     else el.setAttribute('inert', '')
   }, [open])
 
-  // 预取当前屏前后各两张：普通 <img> 兜底 + WebGL 纹理都按需提前拉，顺带清掉远处纹理
+  // 只加载当前屏附近的素材：±2 屏的 WebGL 纹理 + DOM 兜底 <img>，远处清掉纹理与 src。
+  // 小画廊（<=12 张）干脆全量预热；大画廊上百张原图绝不能一次性全部下载
   const warmAround = useCallback((active) => {
     const list = itemsRef.current
     const count = list.length
     if (!count) return
     const glw = glRef.current
     const keep = new Set()
-    for (let k = -3; k <= 3; k++) {
-      const it = list[mod(active + k, count)]
-      if (!it) continue
+    const nextDom = new Set()
+    const all = count <= 12
+    const indexes = all
+      ? Array.from({ length: count }, (_, i) => i)
+      : Array.from({ length: 5 }, (_, k) => mod(active + k - 2, count))
+    for (const idx of indexes) {
+      const it = list[idx]
+      if (!it?.src) continue
       keep.add(it.src)
+      nextDom.add(idx)
       if (glw) glw.tex(it.src)
-      if (Math.abs(k) <= 2 && it.src && !warmedRef.current.has(it.src)) {
-        warmedRef.current.add(it.src)
-        const img = new Image()
+      const img = itemEls.current[idx]?.querySelector('img')
+      if (img && img.getAttribute('src') !== it.src) {
         img.decoding = 'async'
         img.src = it.src
       }
     }
+    // 清掉滑出窗口的 DOM 兜底图，释放内存并中止无谓的排队下载
+    for (const idx of domKeepRef.current) {
+      if (nextDom.has(idx)) continue
+      const img = itemEls.current[idx]?.querySelector('img')
+      if (img) img.removeAttribute('src')
+    }
+    domKeepRef.current = nextDom
     if (glw) glw.prune(keep)
   }, [])
+
+  // 回廊一抬起（lf-foot-engaged）立刻预热将要展示的那一屏；收起后重置，下次展开重新按需加载
+  useEffect(() => {
+    const html = document.documentElement
+    const sync = () => {
+      const engaged = html.classList.contains('lf-foot-engaged')
+      if (engaged === engagedRef.current) return
+      engagedRef.current = engaged
+      if (!engaged) return
+      const count = countRef.current
+      if (!count) return
+      // 大画廊展开后直接落在最后一张（见入场逻辑），小画廊从第一张开始滑到末张
+      const focus = count > 12 ? count - 1 : 0
+      warmAround(mod(focus, count))
+    }
+    sync()
+    const mo = new MutationObserver(sync)
+    mo.observe(html, { attributes: true, attributeFilter: ['class'] })
+    return () => mo.disconnect()
+  }, [warmAround])
 
   // 每件展品写 --o（相对中心的屏数，首尾相接）与滑动时的速度模糊；
   // 画框、文字层的位移全由 CSS 读 --o 完成（框内各层系数不同 = 纵深）。
@@ -487,7 +533,8 @@ export default function FilmFooter({
     const active = mod(Math.round(s.pos), count)
     if (active !== s.active) {
       s.active = active
-      warmAround(active)
+      // 回廊尚未抬起 / 正在快速滚动动画中（会连续掠过大量未加载屏）：先不拉原图，落定后再加载
+      if (engagedRef.current && !s.anim) warmAround(active)
     }
     if (counterRef.current) {
       counterRef.current.textContent = `${pad2(active + 1)} / ${pad2(count)}`
@@ -533,7 +580,16 @@ export default function FilmFooter({
         // 海报格只有正中那张海报一个 quad，背景是 DOM 里的衬纸画框（不再铺满幅模糊底图）
         const tx = glw.tex(it.src)
         if (tx && tx.ready) {
-          quads.push({ tex: tx, rect: sheetRect, dy, mode: 1, pan: -rel * 0.025 * (s.parGain || 1), zoom: 1.08 })
+          quads.push({
+            tex: tx,
+            rect: sheetRect,
+            dy,
+            mode: 1,
+            pan: 0,
+            zoom: 1,
+            tilt: it.tilt,
+            look: [s.lookX, s.lookY],
+          })
           gpu = true
         }
       }
@@ -575,6 +631,9 @@ export default function FilmFooter({
         if (t >= 1) {
           s.anim = null
           s.closing = false
+          // 动画期间没有预热素材：结束后强制下一帧 paint 触发一次附近素材加载
+          s.active = -1
+          s.domPos = NaN
           const done = a.onDone
           if (done) done()
         }
@@ -596,6 +655,11 @@ export default function FilmFooter({
       const wantGain = s.drag ? 1.25 : 1
       s.parGain += (wantGain - s.parGain) * (1 - Math.exp(-dt / 110))
       if (Math.abs(wantGain - s.parGain) < 0.002) s.parGain = wantGain
+
+      // 视角平滑跟随指针，回到中心时恢复原图。
+      const lookAlpha = 1 - Math.exp(-dt / 180)
+      s.lookX += ((s.tLookX || 0) - s.lookX) * lookAlpha
+      s.lookY += ((s.tLookY || 0) - s.lookY) * lookAlpha
 
       const moving = pos !== s.domPos || s.speed !== s.domSpeed || s.parGain !== s.domGain
       if (moving) {
@@ -625,7 +689,7 @@ export default function FilmFooter({
     const measure = () => {
       const frameEl = roll.querySelector('.lf-roll-frame')
       if (!frameEl) return
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.6)
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const W = roll.clientWidth || window.innerWidth || 1
       const H = roll.clientHeight || window.innerHeight || 1
       // 海报格：居中衬纸画框里的海报矩形（相对 roll），WebGL 的 quad 与 DOM 兜底完全对齐
@@ -669,6 +733,7 @@ export default function FilmFooter({
     measure()
     stateRef.current.pos = 0
     stateRef.current.target = 0
+    stateRef.current.active = -1
     paint()
     let rafPre = requestAnimationFrame((ts) => { measure(); paint(); drawGL(ts) })
 
@@ -678,22 +743,15 @@ export default function FilmFooter({
       const id = setTimeout(() => { if (!cancelled) fn() }, ms)
       timers.push(id)
     }
-    // 延到详情页首屏稳定后再做 GL 初始化与贴图预热
+    // 延到详情页首屏稳定后再做 GL 初始化；高清原图不在这里预下载（只在回廊抬起后按需加载），
+    // 若用户在这 450ms 内已经点开回廊，GL 刚建好就补一次当前屏附近预热
     schedule(() => {
       if (!reduced && !glRef.current) glRef.current = createRollGL(canvas)
       measure()
       drawGL(performance.now())
-      const glw = glRef.current
-      if (glw) {
-        for (let i = 0; i < Math.min(itemsRef.current.length, 10); i += 2) {
-          schedule(() => {
-            const list = itemsRef.current
-            for (const j of [i, i + 1]) {
-              if (list[j]?.src) glw.tex(list[j].src)
-            }
-            drawGL(performance.now())
-          }, i * 55)
-        }
+      if (engagedRef.current) {
+        const count = countRef.current
+        if (count) warmAround(mod(count > 12 ? count - 1 : 0, count))
       }
     }, 450)
 
@@ -711,7 +769,7 @@ export default function FilmFooter({
       window.removeEventListener('resize', measure)
     }
     // 换片或海报格数量变化时重新量画框并补预热
-  }, [movie?.id, items.length, paint, drawGL])
+  }, [movie?.id, items.length, paint, drawGL, warmAround])
 
   // 未展开时素材异步更新也同步一次 DOM 兜底位置，保证 .lf-artfoot 一露出就是干净的第一屏
   useEffect(() => {
@@ -755,10 +813,17 @@ export default function FilmFooter({
     const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     const count = itemsRef.current.length
     if (count > 1 && !reduced) {
-      // 入场：缓慢滑完全程（每张约 75ms，上限 4.2s），五次平滑缓动，首尾都拖得很长
-      const dur = clamp(1000 + (count - 1) * 75, 1000, 4200)
-      s.anim = { from: 0, to: count - 1, t0: 0, dur, ease: 'smoother' }
-      s.target = count - 1
+      if (count <= 12) {
+        // 小画廊：全量预热过素材，缓慢滑完全程（每张约 75ms，上限 4.2s），五次平滑缓动
+        const dur = clamp(1000 + (count - 1) * 75, 1000, 4200)
+        s.anim = { from: 0, to: count - 1, t0: 0, dur, ease: 'smoother' }
+        s.target = count - 1
+      } else {
+        // 全量素材（几十到上百张高清原图）不可能在几秒内全部加载：
+        // 不再滚过全程让一屏屏原图黑闪，直接落到最后一张，之后由用户自由滑动按需加载
+        s.pos = count - 1
+        s.target = count - 1
+      }
     }
     paint()
     kick()
@@ -867,7 +932,21 @@ export default function FilmFooter({
       if (d.samples.length > 8) d.samples.shift()
     }
 
+    // 指针视角：记录相对视口中心的归一化位置（触屏横向拖动也可改变视角）
+    const onLook = (e) => {
+      if (e.pointerType === 'touch' && !s.drag) return
+      const w = window.innerWidth || 1
+      const h = window.innerHeight || 1
+      s.tLookX = clamp((e.clientX / w) * 2 - 1, -1, 1)
+      s.tLookY = clamp((e.clientY / h) * 2 - 1, -1, 1)
+    }
+
+    const resetLook = () => {
+      s.tLookX = 0
+      s.tLookY = 0
+    }
     const onUp = (e) => {
+      if (e.pointerType === 'touch') resetLook()
       const d = s.drag
       if (!d || d.id !== e.pointerId) return
       s.drag = null
@@ -907,6 +986,8 @@ export default function FilmFooter({
 
     root.addEventListener('pointerdown', onDown)
     window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointermove', onLook)
+    document.documentElement.addEventListener('pointerleave', resetLook)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
     window.addEventListener('wheel', onWheel, { passive: false })
@@ -917,6 +998,8 @@ export default function FilmFooter({
       root.classList.remove('is-dragging')
       root.removeEventListener('pointerdown', onDown)
       window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointermove', onLook)
+      document.documentElement.removeEventListener('pointerleave', resetLook)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
       window.removeEventListener('wheel', onWheel)
@@ -929,7 +1012,8 @@ export default function FilmFooter({
     const s = stateRef.current
     if (s.closing) return
     const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-    if (reduced || !openRef.current || s.pos <= 0.001) {
+    // 大画廊（>12 张）不做滚回第一张的长动画：中途未加载的屏会黑闪，直接交给收起动画
+    if (reduced || !openRef.current || s.pos <= 0.001 || itemsRef.current.length > 12) {
       onClose?.()
       return
     }
@@ -1034,13 +1118,12 @@ export default function FilmFooter({
               <div className="lf-roll-frame" aria-hidden="true">
                 {it.kind === 'still' ? (
                   <div className="lf-roll-media">
+                    {/* src 由 warmAround 在回廊抬起后按需写入（只加载当前屏附近几张大图） */}
                     <img
                       className="lf-roll-still"
-                      src={it.src}
                       alt=""
                       draggable={false}
                       decoding="async"
-                      loading={i < 2 ? 'eager' : 'lazy'}
                       crossOrigin="anonymous"
                     />
                     <span className="lf-roll-shade" />
@@ -1049,11 +1132,9 @@ export default function FilmFooter({
                   <div className="lf-roll-sheetstage">
                     <img
                       className="lf-roll-poster"
-                      src={it.src}
                       alt=""
                       draggable={false}
                       decoding="async"
-                      loading={i < 2 ? 'eager' : 'lazy'}
                       crossOrigin="anonymous"
                     />
                   </div>

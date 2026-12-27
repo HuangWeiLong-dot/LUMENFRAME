@@ -97,11 +97,12 @@ async function getImage(path, size) {
   if (imgInFlight.has(key)) return imgInFlight.get(key)
   const p = (async () => {
     // TMDB 经代理访问偶发抖动，失败重试一次；
-    // 每次尝试限时 10s，避免上游卡死时请求一直挂到反代超时（Nginx 60s → 504 + 无 CORS 头）
+    // 每次尝试限时 15s（original 原图可达数 MB，比 w780 慢），两次最多 ~30s，
+    // 仍远低于反代 60s 超时，避免上游卡死时变成 504 + 无 CORS 头
     let lastErr
     for (let attempt = 0; attempt < 2; attempt++) {
       const ctrl = new AbortController()
-      const timer = setTimeout(() => ctrl.abort(), 10000)
+      const timer = setTimeout(() => ctrl.abort(), 15000)
       try {
         const upstream = await fetch(`${TMDB_IMG}/${size}${path}`, { signal: ctrl.signal })
         if (upstream.ok) {
@@ -412,7 +413,7 @@ app.get('/api/movie/:id', async (req, res) => {
   }
 })
 
-// 电影图片：备选海报（至多 10 张）+ 剧照 backdrops
+// 电影图片：全部备选海报 + 全部剧照 backdrops（按热度排序，不截断；艺术回廊需要「有多少加载多少」）
 app.get('/api/movie/:id/images', async (req, res) => {
   const lang = reqLang(req)
   // 中文界面额外纳入中文海报（TMDB 上不少影片有简体海报）；en,null 始终保留做兜底
@@ -426,7 +427,6 @@ app.get('/api/movie/:id/images', async (req, res) => {
     )
     const posters = (data.posters || [])
       .sort((a, b) => b.vote_count - a.vote_count)
-      .slice(0, 20)
       .map((p) => ({
         file_path: p.file_path,
         width: p.width,
@@ -434,7 +434,6 @@ app.get('/api/movie/:id/images', async (req, res) => {
       }))
     const backdrops = (data.backdrops || [])
       .sort((a, b) => b.vote_count - a.vote_count)
-      .slice(0, 20)
       .map((b) => ({
         file_path: b.file_path,
         width: b.width,
@@ -1590,7 +1589,6 @@ app.get('/api/tv/:id(\\d+)/extras', async (req, res) => {
     const mapImg = (arr) => (arr || [])
       .slice()
       .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0))
-      .slice(0, 12)
       .map((p) => ({ file_path: p.file_path, width: p.width, height: p.height }))
     const backdrops = mapImg(images?.backdrops)
     res.json({
@@ -1599,7 +1597,7 @@ app.get('/api/tv/:id(\\d+)/extras', async (req, res) => {
       creators: (detail?.created_by || []).map((c) => c.name).filter(Boolean),
       trailer: best ? { videoId: best.key, title: best.name || show.title } : null,
       backdrops,
-      posters: mapImg(images?.posters).slice(0, 10),
+      posters: mapImg(images?.posters),
     })
   } catch (e) {
     res.status(502).json({ error: e.message })
