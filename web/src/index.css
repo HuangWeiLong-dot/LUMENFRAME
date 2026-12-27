@@ -78,7 +78,7 @@ body {
 .lf-trend-card[data-gl="1"] img {
   visibility: hidden;
 }
-/* 整页 FilmGrain：继承 .lf-artfoot-grain 的贴图尺寸 / 0.038 透明度 / steps 漂移与闪烁动画，
+/* 整页 FilmGrain：继承 .lf-artfoot-grain 的贴图尺寸 / 0.038 固定透明度 / steps 颗粒漂移（无亮度闪烁），
    只覆盖定位层级与内缩量（不盖搜索框输入锐度，z 层级放在搜索框 z-50 之下） */
 .lf-page-grain {
   z-index: 45;
@@ -1408,14 +1408,14 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
   image-rendering: pixelated;
   opacity: var(--grain-o);
   pointer-events: none;
-  will-change: transform, opacity;
-  animation: lf-artfoot-grain 1.1s steps(1) infinite, lf-artfoot-grain-flicker 3.4s steps(1) infinite;
+  will-change: transform;
+  animation: lf-artfoot-grain 1.1s steps(1) infinite;
 }
 .lf-artfoot-grain--b {
   --grain-o: 0.024;
   background-size: 240px 240px;
-  animation-duration: 1.9s, 4.7s;
-  animation-direction: reverse, normal;
+  animation-duration: 1.9s;
+  animation-direction: reverse;
 }
 @keyframes lf-artfoot-grain {
   0% { transform: translate3d(0, 0, 0); }
@@ -1426,17 +1426,6 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
   70% { transform: translate3d(-1.8%, 2.2%, 0); }
   84% { transform: translate3d(1.2%, -2.4%, 0); }
   100% { transform: translate3d(0, 0, 0); }
-}
-@keyframes lf-artfoot-grain-flicker {
-  0% { opacity: calc(var(--grain-o) * 1); }
-  12% { opacity: calc(var(--grain-o) * 0.78); }
-  24% { opacity: calc(var(--grain-o) * 1.18); }
-  37% { opacity: calc(var(--grain-o) * 0.88); }
-  49% { opacity: calc(var(--grain-o) * 1.24); }
-  61% { opacity: calc(var(--grain-o) * 0.82); }
-  74% { opacity: calc(var(--grain-o) * 1.1); }
-  87% { opacity: calc(var(--grain-o) * 0.9); }
-  100% { opacity: calc(var(--grain-o) * 1); }
 }
 
 /* ---------------- 窄屏 ---------------- */
