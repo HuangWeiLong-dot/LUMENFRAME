@@ -5,6 +5,9 @@ import { useI18n } from '../i18n'
 import { apiUrlWithLang, posterFor, posterUrl } from '../api'
 import { BASE_PATH } from '../spaUrl'
 import { getPendingHomePoster, shouldSuppressPosterFade } from '../posterFlight'
+import { useCoverflowMotion, wrapOffset } from '../useCoverflowMotion'
+import { createRollGL } from '../rollGl'
+import { getCorridorGrainUrl } from '../grain'
 import SearchBox from './SearchBox'
 
 // 本周热门里参与轮播的影片数（趋势榜返回 20 部，随机顺序）
@@ -68,6 +71,19 @@ function signedOffset(i, center, total) {
   if (d > total / 2) d -= total
   return d
 }
+
+// 按距离对小数位置做分段线性插值（连续 coverflow 位置下缩放 / 透明度无级过渡）
+function lerpTable(table, x) {
+  const last = table.length - 1
+  if (x >= last) return table[last]
+  if (x <= 0) return table[0]
+  const i = Math.floor(x)
+  return table[i] + (table[i + 1] - table[i]) * (x - i)
+}
+
+// 大画幅海报：卡片本身就是一张完整大圆角海报（无黑色衬底/外框），沿用回廊圆角半径与画面效果
+const TREND_POSTER_ASPECT = 2 / 3
+const TREND_STEP_RATIO = 0.78 // 相邻海报中心间距（占海报宽比例，轻微叠压突出中心）
 
 // 滚动大字里的一个「LUMENFRAME」：字身里是流动的影片片段。
 // 不用 CSS mask + <video> 的做法 —— 页面整体做位移（下拉揭示 / 换片下沉上浮 / 开场 cover）时，
@@ -288,7 +304,7 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
   // 不会出现新片中心海报闪一下旧片海报的情况。
   // 返回首页时首帧就沿用飞回来的那张海报，避免与详情页海报不同图而在落地瞬间换图闪烁
   const mainPoster = featured
-    ? (getPendingHomePoster(featured.id) || posterFor(featured, 'w500'))
+    ? (getPendingHomePoster(featured.id) || posterFor(featured, 'w780'))
     : null
   const featuredId = featured ? featured.id : null
   const [posters, setPosters] = useState({ id: null, list: [] })
@@ -297,7 +313,7 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
   // 换片时先回到官方主海报，再异步拉该片的备选海报（TMDB /images，按投票数排序）
   useEffect(() => {
     if (!featured) return
-    const main = getPendingHomePoster(featured.id) || posterFor(featured, 'w500')
+    const main = getPendingHomePoster(featured.id) || posterFor(featured, 'w780')
     setPosters({ id: featured.id, list: main ? [main] : [] })
     setPosterIdx(0)
     let cancelled = false
@@ -311,7 +327,7 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
           .map((p) => p.file_path)
           .filter((fp) => fp && fp !== featured.poster_path)
           .slice(0, 7)
-          .map((fp) => posterUrl(fp, 'w500'))
+          .map((fp) => posterUrl(fp, 'w780'))
         if (extra.length) setPosters({ id: featured.id, list: [...(main ? [main] : []), ...extra] })
       } catch { /* 拿不到备选海报就只展示主海报 */ }
     })()
@@ -340,8 +356,163 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
 
   const poster = posterList[posterIdx % posterList.length] || mainPoster
 
+  // ---- 回廊同款渲染与运动：DOM 画框（.lf-roll-sheetstage + .lf-roll-poster）+ WebGL 画面层 ----
+  // 画面（圆角 SDF、桶形畸变、FilmGrain、降饱和对比、横向 motion blur + 重影拖尾）全部由
+  // 回廊同一个 createRollGL 渲染；DOM <img> 仅作纹理未就绪时的兜底（data-gl="1" 时隐藏，同回廊）。
+  const cardEls = useRef([])
+  const glCanvasRef = useRef(null)
+  const glRef = useRef(null)
+  const geomRef = useRef(null)
+  const showcaseRef = useRef(showcase)
+  showcaseRef.current = showcase
+  const centerRef = useRef(center)
+  centerRef.current = center
+  const centerPosterRef = useRef(poster)
+  centerPosterRef.current = poster
+  const reducedMotionRef = useRef(false)
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    if (!mq) return undefined
+    const sync = () => { reducedMotionRef.current = mq.matches }
+    sync()
+    mq.addEventListener?.('change', sync)
+    return () => mq.removeEventListener?.('change', sync)
+  }, [])
+
+  const renderCardsFrame = useCallback((pos, vel, ts = performance.now()) => {
+    const n = total
+    const geom = geomRef.current
+    const glw = glRef.current
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const quads = []
+    const drawnEls = new Set()
+
+    for (let i = 0; i < n; i++) {
+      const el = cardEls.current[i]
+      const d = wrapOffset(i - pos, n)
+      const abs = Math.abs(d)
+      const scale = lerpTable(STACK_SCALES, abs)
+      const op = lerpTable(STACK_OPACITIES, abs)
+
+      if (el) {
+        el.style.transform = `translate(-50%, -50%) translate3d(${(d * (geom ? geom.stepPx : 280)).toFixed(2)}px, 0, 0) scale(${scale.toFixed(4)})`
+        el.style.opacity = op.toFixed(4)
+        el.style.zIndex = String(Math.round(200 - abs * 10))
+        el.style.pointerEvents = abs >= 4.6 ? 'none' : 'auto'
+      }
+
+      if (!glw || !geom || abs >= 5) continue
+      const m = showcaseRef.current[i]
+      const src = i === centerRef.current ? centerPosterRef.current : (m ? posterFor(m, 'w500') : null)
+      if (!src) continue
+      const tx = glw.tex(src)
+      if (tx && tx.ready) {
+        const cx = geom.W / 2 + d * geom.stepPx
+        const w = geom.cardW * scale
+        const h = geom.cardH * scale
+        quads.push({
+          abs,
+          tex: tx,
+          rect: { x: cx - w / 2, y: geom.H / 2 - h / 2, w, h, r: 14 * scale },
+          dy: 0,
+          mode: 1, // 海报模式：回廊同款双尺度 FilmGrain + 0.84 饱和 / 1.07 对比 + 圆角 SDF，无黑底无暗角
+          pan: -d * 0.018,
+          zoom: 1.08,
+        })
+        drawnEls.add(el)
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      const el = cardEls.current[i]
+      if (!el) continue
+      const want = drawnEls.has(el) ? '1' : ''
+      if ((el.dataset.gl || '') !== want) el.dataset.gl = want
+    }
+    // 远端先画、中心最后画（重叠处中心在上）
+    quads.sort((a, b) => b.abs - a.abs)
+
+    glw?.draw(quads, {
+      time: ts / 1000,
+      speed: reducedMotionRef.current ? 0 : vel,
+      dpr,
+      dir: [1, 0], // 横向运动轴：触发水平 motion blur + 身后两道衰减重影
+    })
+  }, [total])
+
+  const handleDragSettle = useCallback((idx) => {
+    setFeatIdx(idx)
+    setNavTick((n) => n + 1)
+  }, [])
+
+  const { stageRef } = useCoverflowMotion(total, center, renderCardsFrame, handleDragSettle)
+
+  // 舞台几何测量：只在挂载 / resize 时读一次 DOM 尺寸，帧循环里纯数学推算零布局读取
+  useEffect(() => {
+    const stage = stageRef.current
+    const canvas = glCanvasRef.current
+    if (!stage || !canvas) return undefined
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const measure = () => {
+      const W = stage.clientWidth || 1200
+      const H = stage.clientHeight || 480
+      const cardH = H
+      const cardW = cardH * TREND_POSTER_ASPECT
+      geomRef.current = { W, H, cardW, cardH, stepPx: cardW * TREND_STEP_RATIO }
+      canvas.width = Math.round(W * dpr)
+      canvas.height = Math.round(H * dpr)
+    }
+    measure()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    ro?.observe(stage)
+    window.addEventListener('resize', measure)
+    return () => { ro?.disconnect(); window.removeEventListener('resize', measure) }
+  }, [total, stageRef])
+
+  // WebGL 初始化与纹理预热（首屏稳定后建上下文，分批上传 20 张海报纹理）
+  useEffect(() => {
+    const canvas = glCanvasRef.current
+    if (!canvas || total < 1) return undefined
+    let cancelled = false
+    const timers = []
+    const id = setTimeout(() => {
+      if (cancelled || glRef.current) return
+      glRef.current = createRollGL(canvas)
+      const glw = glRef.current
+      if (glw) {
+        for (let i = 0; i < showcase.length; i++) {
+          const t = setTimeout(() => {
+            if (cancelled) return
+            const m = showcaseRef.current[i]
+            const s = posterFor(m, 'w500')
+            if (s) glw.tex(s)
+          }, i * 45)
+          timers.push(t)
+        }
+      }
+    }, 320)
+    timers.push(id)
+    return () => {
+      cancelled = true
+      timers.forEach(clearTimeout)
+      if (glRef.current) { glRef.current.dispose(); glRef.current = null }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [total > 0])
+
+  // 中心影片的备选海报列表更新后也预热进 WebGL，轮换海报时不闪
+  useEffect(() => {
+    const glw = glRef.current
+    if (!glw || !posterList.length) return
+    posterList.forEach((s) => glw.tex(s))
+  }, [posterList, total])
+
+  // 首次挂载 / 数量变化后立即摆好首帧位置
+  useEffect(() => {
+    renderCardsFrame(center, 0)
+  }, [center, total, renderCardsFrame])
+
   // ---- 鼠标滚轮在堆叠区切换（无限循环） ----
-  const stageRef = useRef(null)
   useEffect(() => {
     const el = stageRef.current
     if (!el) return
@@ -367,35 +538,15 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
     // total 变化（从 0 到有数据）时重新绑定，确保数据晚到时也能挂上
-  }, [step, total])
-
-  // ---- 触屏左右滑动切换 ----
-  const touchRef = useRef(null)
-  const swipedRef = useRef(false)
-  const onTouchStart = (e) => {
-    const touch = e.touches[0]
-    touchRef.current = { x: touch.clientX, y: touch.clientY }
-    swipedRef.current = false
-  }
-  const onTouchEnd = (e) => {
-    const start = touchRef.current
-    touchRef.current = null
-    if (!start) return
-    const touch = e.changedTouches[0]
-    const dx = touch.clientX - start.x
-    const dy = touch.clientY - start.y
-    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
-      swipedRef.current = true
-      step(dx < 0 ? 1 : -1)
-      setTimeout(() => { swipedRef.current = false }, 350)
-    }
-  }
+  }, [step, total, stageRef])
 
   // 背景剧照档位：手机用 w780，桌面用 w1280（只挂载中心附近 7 张，控制首屏体积）
   const backdropSize = useMemo(
     () => (typeof window !== 'undefined' && window.innerWidth < 768 ? 'w780' : 'w1280'),
     []
   )
+
+  const grainCssVar = useMemo(() => getCorridorGrainUrl(), [])
 
   // 半轨字数随视口现算（半轨必须 ≥ 视口宽，-50% 循环才不会有缺口）；窗口尺寸变化时重算
   const [wordsPerHalf, setWordsPerHalf] = useState(() => (
@@ -418,6 +569,16 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
       onMouseLeave={() => setPaused(false)}
     >
       <h1 className="sr-only">Lumenframe — {t('footer.tagline')}</h1>
+
+      {/* 整页 FilmGrain：直接复用回廊的 .lf-artfoot-grain（同一张 canvas 噪点贴图、同一 0.038 透明度、
+          同一组 steps 漂移与明暗呼吸动画），压在背景、滚动字标、卡片与片名之上，不拦截任何点击 */}
+      {grainCssVar && (
+        <div
+          aria-hidden="true"
+          className="lf-artfoot-grain lf-page-grain pointer-events-none"
+          style={{ '--lf-grain': grainCssVar }}
+        />
+      )}
 
       {/* 背景：与中心影片对应的剧照叠放交叉淡入，每张各自极慢推近。
           只挂载中心前后 3 张（20 部片全挂会一次性下 20 张 backdrop） */}
@@ -469,46 +630,36 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
 
         {featured ? (
           <>
-            {/* 层级式海报堆叠：中心为主体，两侧逐级后退；滚轮 / 滑动 / 点击两侧海报切换 */}
+            {/* 大画幅圆角海报：卡片本身就是一张完整的大海报（无任何黑色衬底 / 外框），画面由回廊
+                同一套 WebGL shader 画（FilmGrain / 圆角 / 横向 motion blur + 重影），动效同一套阻尼 */}
             <div
               ref={stageRef}
               role="group"
               aria-roledescription="carousel"
               aria-label={t('home.nowTrending')}
-              className="relative mt-1 flex h-[clamp(15rem,50vh,34rem)] w-full touch-pan-y select-none items-center justify-center"
-              onTouchStart={onTouchStart}
-              onTouchEnd={onTouchEnd}
+              className="lf-trend-stage relative mt-1 h-[clamp(19rem,55vh,38rem)] w-full cursor-grab touch-pan-y select-none"
             >
               {showcase.map((m, i) => {
                 const d = signedOffset(i, center, total)
                 const abs = Math.abs(d)
                 const isCenter = abs === 0
-                const scale = STACK_SCALES[Math.min(abs, STACK_SCALES.length - 1)]
-                const opacity = STACK_OPACITIES[Math.min(abs, STACK_OPACITIES.length - 1)]
-                const sidePoster = posterFor(m, 'w342')
+                const sidePoster = posterFor(m, 'w500')
                 return (
                   <button
                     key={m.id}
+                    ref={(el) => { cardEls.current[i] = el }}
                     type="button"
                     onClick={() => {
-                      // 触屏滑动结束时浏览器还会补发一次 click，这里吞掉
-                      if (swipedRef.current) { swipedRef.current = false; return }
-                      // 点海报只把它转到中心，不跳详情；详情只走「查看影片」
+                      if (stageRef.current?.dataset.justDragged) return
                       if (!isCenter) centerOn(i)
                     }}
                     aria-label={m.title}
                     aria-current={isCenter ? 'true' : undefined}
                     tabIndex={isCenter ? -1 : 0}
-                    className={`absolute left-1/2 top-0 aspect-[2/3] h-full overflow-hidden bg-ink transition-[transform,opacity,box-shadow] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                      isCenter
-                        ? 'cursor-default shadow-[0_28px_80px_rgba(0,0,0,0.65)] ring-1 ring-paper/20'
-                        : 'cursor-pointer shadow-[0_18px_50px_rgba(0,0,0,0.5)] hover:ring-1 hover:ring-paper/45'
-                    }`}
+                    className={`lf-trend-card ${isCenter ? 'cursor-default' : 'cursor-pointer'}`}
                     style={{
-                      transform: `translateX(calc(-50% + ${d * STACK_STEP_PCT}%)) scale(${scale})`,
-                      opacity,
-                      zIndex: 30 - abs,
-                      pointerEvents: abs >= 5 ? 'none' : undefined,
+                      transform: `translate(-50%, -50%) translate3d(${(d * 300).toFixed(1)}px, 0, 0)`,
+                      opacity: abs > 5 ? 0 : 1,
                     }}
                   >
                     {isCenter ? (
@@ -517,31 +668,26 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
                           key={poster}
                           src={poster}
                           alt={m.title}
-                          // 海报引导转场：点击 View Film / 从详情返回时作为飞行源的定位锚点
+                          draggable={false}
                           data-lf-poster-source="hero"
                           className={`${noPosterFade ? '' : 'hero-poster-in'} h-full w-full object-cover`}
                         />
                       )
                     ) : (
-                      // 隐藏区（|d| >= 5）的海报不挂图片，滚近时再按需加载
                       abs <= STACK_IMG_RANGE && sidePoster && (
                         <img
                           src={sidePoster}
                           alt=""
                           aria-hidden="true"
+                          draggable={false}
                           className="h-full w-full object-cover"
                         />
                       )
                     )}
-                    {/* 两侧海报压暗，突出中心主体 */}
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 bg-ink transition-opacity duration-700"
-                      style={{ opacity: isCenter ? 0 : 0.42 }}
-                    />
                   </button>
                 )
               })}
+              <canvas ref={glCanvasRef} className="pointer-events-none absolute inset-0 h-full w-full" style={{ zIndex: 250 }} aria-hidden="true" />
             </div>
 
             {/* 片名固定占两行高度（行高 1.1 → 2.2em）并垂直居中：

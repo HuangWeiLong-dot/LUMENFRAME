@@ -52,9 +52,9 @@ function StageCredit({ id, name, source, onLookup, children }) {
 // ---- 评分媒体真实官方 SVG 图标（来自 Simple Icons 官方矢量包，存于 public/icons/） ----
 function RatingIconBadge({ src, alt, value, suffix }) {
   return (
-    <span className="inline-flex items-center gap-2" title={alt}>
-      <img src={src} alt={alt} className="h-9 w-9 shrink-0 object-contain" />
-      <span className="text-2xl font-semibold leading-none tracking-tight tabular-nums text-paper">
+    <span className="lf-rate-badge" title={alt}>
+      <img src={src} alt={alt} className="lf-rate-icon" />
+      <span className="lf-rate-value text-paper">
         {value}{suffix || ''}
       </span>
     </span>
@@ -71,7 +71,7 @@ function CastAvatar({ person, isTv, onLookup, onOpenPerson, fromTitle, index }) 
       : null
   const inner = (
     <>
-      <span className="flex aspect-square w-full items-center justify-center overflow-hidden bg-paper/10 ring-1 ring-paper/15 transition group-hover:ring-paper/40">
+      <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-md bg-paper/10 ring-1 ring-paper/15 transition group-hover:ring-paper/40">
         {src && !failed ? (
           <img
             src={src}
@@ -382,6 +382,14 @@ export default function DetailStage({
   const { t } = useI18n()
   const galleryRef = useRef(null)
   const posterPaneRef = useRef(null)
+  // 宽屏（>= lg）双栏舞台强制各折叠板块初始展开；窄屏整页滚动流恢复用户按需点开的折叠态，
+  // 避免几十张剧照墙、几十个播放源与种子/字幕链接把移动端页面撑成上万像素长卷
+  const [isWideStage, setIsWideStage] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 1024))
+  useEffect(() => {
+    const onResize = () => setIsWideStage(window.innerWidth >= 1024)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
   // 挂载时的页面标识：只有初次挂载才套用外部还原的滚动位置（从人物页返回时），
   // 之后切影片 / 切分享模式都归零。用 state 固定初值，StrictMode 双执行 effect 也是幂等的。
   const [initialKey] = useState(() => `${movie?.id ?? ''}:${shareMode ? 1 : 0}`)
@@ -396,6 +404,8 @@ export default function DetailStage({
       galleryRef.current.scrollTop = target?.gallery || 0
       galleryRef.current.querySelectorAll('.lf-scroll-x').forEach((el) => { el.scrollLeft = 0 })
     }
+    // 窄屏（< lg）下整页跟随 window 自然纵向滚动：切片/进入分享时回到顶部，从人物页返回时保留外部还原位置
+    if (!target && window.innerWidth < 1024) window.scrollTo(0, 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [movie?.id, shareMode])
 
@@ -462,6 +472,40 @@ export default function DetailStage({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [shareMode, onShare])
+
+  // 评分徽章行自适应单行：先按原始尺寸测量总宽，放不下时通过 --lf-rate-scale 等比缩小图标/分数/间距
+  const ratingsRowRef = useRef(null)
+  useLayoutEffect(() => {
+    const row = ratingsRowRef.current
+    if (!row) return undefined
+    let raf = 0
+    const fit = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        const avail = row.clientWidth
+        if (!avail) return
+        row.style.setProperty('--lf-rate-scale', '1')
+        const cs = window.getComputedStyle(row)
+        const gap = parseFloat(cs.columnGap || cs.gap) || 0
+        const items = Array.from(row.children)
+        let total = 0
+        items.forEach((el, i) => {
+          total += el.getBoundingClientRect().width
+          if (i > 0) total += gap
+        })
+        const scale = total > avail ? Math.max(0.45, avail / total) : 1
+        row.style.setProperty('--lf-rate-scale', String(scale))
+      })
+    }
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(row)
+    if (document.fonts?.ready) document.fonts.ready.then(fit).catch(() => {})
+    return () => {
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+    }
+  }, [movie?.id, movie?.kind, movie?.rating, ratings?.imdb, ratings?.metacritic, ratings?.rotten_tomatoes, ratings?.popcornmeter])
 
   if (!movie) {
     return (
@@ -648,7 +692,7 @@ export default function DetailStage({
     : null
   const gallerySections = (
     <SharePickContext.Provider value={sharePickValue}>
-    <ExpandAllContext.Provider value={true}>
+    <ExpandAllContext.Provider value={isWideStage}>
       {/* 1. 剧照：横向滚动带（放大版，与下方推荐卡片同量级），鼠标悬停滚轮横向滚 */}
       <div data-section="stills">
         <BlockHead label={t('detail.backdrops')} count={allStills.length} />
@@ -728,25 +772,27 @@ export default function DetailStage({
   )
 
   return (
-    <section className="relative h-[100svh] w-full overflow-hidden bg-ink text-paper">
-      {/* 满幅剧照背景：和首页 Hero 同一套墨黑渐变与胶片颗粒 */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+    <section className="relative min-h-[100svh] w-full overflow-x-clip bg-ink text-paper lg:h-[100svh] lg:overflow-hidden">
+      {/* 剧照背景：窄屏铺在首屏顶部并向下渐隐进纯墨黑底，下方长内容干净不花；桌面铺满整屏 */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-[108svh] overflow-hidden lg:inset-0 lg:h-auto">
         {backdropSrc ? (
           <img src={backdropSrc} alt="" className="hero-kenburns h-full w-full object-cover opacity-80" style={{ objectPosition: 'center 35%' }} />
         ) : poster ? (
           <img src={poster} alt="" className="h-full w-full scale-110 object-cover opacity-25 blur-2xl" />
         ) : null}
-        <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(20,19,16,0.88)_0%,rgba(20,19,16,0.86)_44%,rgba(20,19,16,0.9)_60%,rgba(20,19,16,0.94)_100%)]" />
-        <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(20,19,16,0.82)_0%,rgba(20,19,16,0.35)_28%,rgba(20,19,16,0.5)_72%,rgba(20,19,16,0.94)_100%)]" />
+        <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(20,19,16,0.86)_0%,rgba(20,19,16,0.78)_48%,rgba(20,19,16,0.96)_88%,#141310_100%)] lg:hidden" />
+        <div className="absolute inset-0 hidden bg-[linear-gradient(90deg,rgba(20,19,16,0.88)_0%,rgba(20,19,16,0.86)_44%,rgba(20,19,16,0.9)_60%,rgba(20,19,16,0.94)_100%)] lg:block" />
+        <div className="absolute inset-0 hidden bg-[linear-gradient(180deg,rgba(20,19,16,0.82)_0%,rgba(20,19,16,0.35)_28%,rgba(20,19,16,0.5)_72%,rgba(20,19,16,0.94)_100%)] lg:block" />
         <div className="film-grain absolute inset-0" />
       </div>
 
-      <div className="relative z-10 flex h-full flex-col pt-16 sm:pt-[72px] lg:flex-row">
-        {/* ================= 左半栏（主信息栏）：大号居中海报 + 官方评分徽章 + 完整展开信息 ================= */}
+      {/* 窄屏：整页一条自然纵向滚动流；lg 及以上：左右两栏各自独立滚动的舞台 */}
+      <div className="relative z-10 flex flex-col pt-16 sm:pt-[72px] lg:h-full lg:flex-row">
+        {/* ================= 主信息栏：Back/Share + 海报 + 片名/评分/简介/主创/主演 ================= */}
         <div
           ref={posterPaneRef}
           data-pane="poster"
-          className={`lf-scroll-y lf-share-pane order-1 max-h-[58svh] min-h-0 w-full shrink-0 overflow-x-hidden overflow-y-auto pb-10 pt-3 sm:pt-4 lg:h-full lg:max-h-none ${shareMode ? 'lg:w-[58%]' : 'lg:w-[42%]'} lg:shrink-0 lg:pt-5 ${panePadding}`}
+          className={`lf-scroll-y lf-share-pane order-1 w-full pt-3 pb-8 sm:pt-4 lg:h-full lg:min-h-0 lg:shrink-0 lg:overflow-x-hidden lg:overflow-y-auto lg:pb-10 lg:pt-5 ${shareMode ? 'lg:w-[58%]' : 'lg:w-[42%]'} ${panePadding}`}
         >
           {/* 顶行：Back + Share（h-5，与右栏首个 BlockHead 同高同基线）；Share 为模式开关，激活后反白 */}
           <div className="flex h-5 items-center justify-between">
@@ -845,7 +891,7 @@ export default function DetailStage({
 
           {/* 评分徽章行：IMDb / TMDB / Metacritic / 烂番茄 Tomatometer / 爆米花指数 Popcornmeter 官方 SVG 图标 */}
           {hasBrandRatings && (
-            <div className="mt-5 flex flex-nowrap items-center justify-center gap-x-4" data-block="ratings">
+            <div ref={ratingsRowRef} className="lf-rate-row mt-5 flex flex-nowrap items-center justify-center overflow-visible" data-block="ratings">
               {ratings?.imdb != null && <RatingIconBadge src="/icons/imdb.svg" alt="IMDb" value={Number(ratings.imdb).toFixed(1)} />}
               {typeof movie.rating === 'number' && !isTv && <RatingIconBadge src="/icons/tmdb.svg" alt="TMDB" value={movie.rating.toFixed(1)} />}
               {ratings?.metacritic != null && (
@@ -872,9 +918,9 @@ export default function DetailStage({
                 />
               )}
               {typeof movie.rating === 'number' && isTv && (
-                <span className="inline-flex items-center gap-2 text-paper/75" title="TVmaze">
-                  <span className="text-xs uppercase tracking-[0.18em]">TVmaze</span>
-                  <span className="text-2xl font-semibold tabular-nums text-paper">{movie.rating.toFixed(1)}</span>
+                <span className="lf-rate-badge text-paper/75" title="TVmaze">
+                  <span className="lf-rate-tvmaze-label uppercase tracking-[0.18em]">TVmaze</span>
+                  <span className="lf-rate-tvmaze-value font-semibold tabular-nums text-paper">{movie.rating.toFixed(1)}</span>
                 </span>
               )}
             </div>
@@ -910,21 +956,22 @@ export default function DetailStage({
             </div>
           )}
 
-          {/* Starring：全部主演完整展示，直角方形头像，5 列铺满排开 */}
+          {/* Starring：窄屏为一条紧凑横向头像带（不铺满一长串人脸墙）；lg 及以上 5 列网格铺满 */}
           {cast.length > 0 && (
-            <div className="mt-6" data-block="starring">
+            <div className="mt-7 lg:mt-6" data-block="starring">
               <BlockHead label={t('detail.starring')} count={cast.length} />
-              <div className="mt-3 grid grid-cols-4 gap-3 sm:grid-cols-5 sm:gap-2.5">
+              <div className="lf-scroll-x mt-3 flex gap-3 overflow-x-auto pb-2 lg:grid lg:grid-cols-5 lg:gap-2.5 lg:overflow-visible lg:pb-0">
                 {cast.map((p, idx) => (
-                  <CastAvatar
-                    key={`${p.id || p.name}-${idx}`}
-                    index={idx}
-                    person={p}
-                    isTv={isTv}
-                    onLookup={onLookupPerson}
-                    onOpenPerson={onOpenPerson}
-                    fromTitle={{ kind: movie.kind === 'tv' ? 'tv' : 'movie', id: movie.id }}
-                  />
+                  <div key={`${p.id || p.name}-${idx}`} className="w-[88px] shrink-0 lg:w-auto">
+                    <CastAvatar
+                      index={idx}
+                      person={p}
+                      isTv={isTv}
+                      onLookup={onLookupPerson}
+                      onOpenPerson={onOpenPerson}
+                      fromTitle={{ kind: movie.kind === 'tv' ? 'tv' : 'movie', id: movie.id }}
+                    />
+                  </div>
                 ))}
               </div>
             </div>
@@ -938,7 +985,7 @@ export default function DetailStage({
         <div
           ref={galleryRef}
           data-pane="gallery"
-          className={`lf-scroll-y order-2 min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto pb-16 pt-3 sm:pt-4 lg:h-full lg:pt-5 ${panePadding}`}
+          className={`lf-scroll-y order-2 w-full min-w-0 pt-2 pb-28 sm:pt-4 lg:h-full lg:min-h-0 lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto lg:pb-16 lg:pt-5 ${panePadding}`}
         >
           <div
             key={shareMode ? 'gallery-share' : 'gallery-detail'}

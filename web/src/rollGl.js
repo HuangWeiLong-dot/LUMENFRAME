@@ -29,6 +29,7 @@ uniform float u_pan;
 uniform float u_radius;
 uniform float u_mode;
 uniform float u_zoom;
+uniform vec2 u_dir;
 
 // 不带 sin 的整数哈希：避免大坐标下 sin 哈希出现规律性条纹（之前画面像蒙了一层细线）
 float hash(vec2 p){
@@ -68,7 +69,8 @@ void main(){
   }
 
   vec2 tuv = coverUv(uv, u_zoom);
-  tuv.y -= u_pan;
+  if (abs(u_dir.x) > 0.5) tuv.x -= u_pan;
+  else tuv.y -= u_pan;
 
   float sp = clamp(u_speed, 0.0, 1.0);
   vec3 col;
@@ -83,6 +85,38 @@ void main(){
     col /= 10.0;
     float l = dot(col, vec3(0.299, 0.587, 0.114));
     col = mix(vec3(l), col, 0.62) * 0.46;
+  } else if (length(u_dir) > 0.5) {
+    // 横向拖动：沿运动轴的方向性 motion blur + 身后两道衰减残影（重影）；
+    // u_speed 为带符号速度（方向决定拖尾方向），u_dir 为运动轴单位向量
+    float mag = clamp(abs(u_speed), 0.0, 1.0);
+    vec2 back = -sign(u_speed) * u_dir;
+    float maxShift = mag * 0.062;
+    vec3 acc = grab(tuv) * 2.4;
+    float ws = 2.4;
+    for (int i = 1; i <= 9; i++) {
+      float f = float(i) / 9.0;
+      float w = 1.0 - 0.45 * f;
+      acc += grab(tuv + back * (maxShift * f)) * w;
+      ws += w;
+    }
+    col = acc / ws;
+    float g = smoothstep(0.04, 0.55, mag);
+    if (g > 0.001) {
+      vec3 ghostA = grab(tuv + back * (maxShift * 1.5));
+      vec3 ghostB = grab(tuv + back * (maxShift * 2.45));
+      col = mix(col, (col * 1.2 + ghostA * 0.52 + ghostB * 0.32) / 2.04, g * 0.6);
+    }
+    float l = dot(col, vec3(0.299, 0.587, 0.114));
+    col = mix(vec3(l), col, 0.84);
+    col = max((col - 0.5) * 1.07 + 0.5, 0.0);
+    if (u_mode < 0.5) {
+      col *= 0.88;
+      vec2 d2 = (v_uv - 0.5) * vec2(0.9, 1.0);
+      float vig = smoothstep(0.72, 0.18, length(d2));
+      col *= mix(0.34, 1.0, vig);
+      col *= mix(0.5, 1.0, smoothstep(0.0, 0.3, v_uv.y));
+      col *= mix(0.42, 1.0, smoothstep(0.0, 0.34, 1.0 - v_uv.y));
+    }
   } else {
     // 不再做方向性拖影（速度模糊会把画面拉出一条条竖线）；
     // 运动时只保留一点点对称柔化，质感交给后面的胶片颗粒
@@ -182,6 +216,7 @@ export function createRollGL(canvas) {
     radius: U('u_radius'),
     mode: U('u_mode'),
     zoom: U('u_zoom'),
+    dir: U('u_dir'),
   }
 
   const buf = gl.createBuffer()
@@ -260,7 +295,7 @@ export function createRollGL(canvas) {
         cache.delete(src)
       }
     },
-    draw(quads, { time, speed, dpr }) {
+    draw(quads, { time, speed, dpr, dir }) {
       const W = canvas.width
       const Hh = canvas.height
       if (!W || !Hh) return
@@ -273,11 +308,16 @@ export function createRollGL(canvas) {
       gl.enableVertexAttribArray(aPos)
       gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
       gl.disable(gl.BLEND)
+      if (dir) {
+        gl.enable(gl.BLEND)
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      }
       gl.activeTexture(gl.TEXTURE0)
       gl.uniform1i(u.tex, 0)
       gl.uniform2f(u.res, W, Hh)
       gl.uniform1f(u.time, time)
       gl.uniform1f(u.speed, speed)
+      if (u.dir) gl.uniform2f(u.dir, dir ? dir[0] : 0, dir ? dir[1] : 0)
       for (const q of quads) {
         const r = q.rect
         gl.uniform4f(u.rect, r.x * dpr, (r.y + q.dy) * dpr, r.w * dpr, r.h * dpr)

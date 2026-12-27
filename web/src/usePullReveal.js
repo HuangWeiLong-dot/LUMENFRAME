@@ -25,10 +25,17 @@ function maxPullForViewport() {
   return clamp(window.innerHeight * 0.46, 260, 480)
 }
 
+function isScrollPane(el) {
+  if (!el || el.closest('[aria-hidden="true"]') || !el.getClientRects().length) return false
+  if (el.scrollHeight - el.clientHeight <= 4) return false
+  const oy = window.getComputedStyle(el).overflowY
+  return oy === 'auto' || oy === 'scroll'
+}
+
 function atPageTop() {
   if (window.scrollY > 1) return false
   for (const el of document.querySelectorAll('.lf-scroll-y')) {
-    if (el.closest('[aria-hidden="true"]')) continue
+    if (!isScrollPane(el)) continue
     if (el.scrollTop > 1) return false
   }
   return true
@@ -52,6 +59,7 @@ export function usePullReveal(enabled = true, resetKey = '') {
   const resetTimer = useRef(null)
   const touchActive = useRef(false)
   const startY = useRef(null)
+  const startX = useRef(null)
   const pullingRef = useRef(false)
 
   const tick = useCallback((ts) => {
@@ -161,11 +169,19 @@ export function usePullReveal(enabled = true, resetKey = '') {
         return
       }
       startY.current = e.touches[0]?.clientY ?? null
+      startX.current = e.touches[0]?.clientX ?? null
       touchActive.current = atPageTop() || targetRef.current > 0
     }
     const onTouchMove = (e) => {
       if (!touchActive.current || startY.current == null || footEngaged()) return
-      const dy = (e.touches[0]?.clientY ?? startY.current) - startY.current
+      const t = e.touches[0]
+      if (!t) return
+      // 横向滑图带优先，不在横滑时抢下拉页眉手势
+      if (startX.current != null && Math.abs(t.clientX - startX.current) > Math.abs(t.clientY - startY.current) + 6 && Math.abs(t.clientX - startX.current) > 12) {
+        touchActive.current = false
+        return
+      }
+      const dy = (t.clientY ?? startY.current) - startY.current
       const target = targetRef.current
       if (dy > 0 && atPageTop()) {
         if (e.cancelable) e.preventDefault()

@@ -59,6 +59,35 @@ body {
   opacity: 0.08;
 }
 
+/* 首页本周热门：卡片本身就是一张完整的大圆角海报（无黑色衬底/外框），画面由回廊 WebGL 绘制 */
+.lf-trend-card {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: 100%;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  border-radius: clamp(10px, 1vw, 14px);
+  background: transparent;
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.42);
+  transform-origin: center center;
+  will-change: transform;
+}
+.lf-trend-card[data-gl="1"] img {
+  visibility: hidden;
+}
+/* 整页 FilmGrain：继承 .lf-artfoot-grain 的贴图尺寸 / 0.038 透明度 / steps 漂移与闪烁动画，
+   只覆盖定位层级与内缩量（不盖搜索框输入锐度，z 层级放在搜索框 z-50 之下） */
+.lf-page-grain {
+  z-index: 45;
+  inset: -25%;
+}
+.lf-trend-stage.is-dragging {
+  cursor: grabbing;
+}
+
 /* 首页巨幅字标横向滚动：轨道内容复制两份，位移 -50% 实现无缝循环 */
 @keyframes marquee-x {
   from { transform: translate3d(0, 0, 0); }
@@ -405,58 +434,137 @@ html.lf-pull-resetting .lf-pull-layer {
   transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 长廊入口（影片详情页）：贴在浏览器窗口最下方正中的小箭头，安静地待着。
-   它挂在被位移的 .lf-pull-layer 之外、自身 fixed 且不参与任何 transform 变量，
-   所以滚动、下拉页眉、长廊上移都不会带着它走；点一下直接整屏展开长廊。
-   长廊一露出（.lf-foot-engaged）就隐去，不压住画面里的内容。 */
+/* 长廊入口（影片详情页）：底部居中的深色 35mm 胶片票根，与回廊右上角深色返回票根（.lf-roll-chip）成对。
+   深墨底 #1c1a17 无描边 + 柔和浅阴影 + 暖纸白文字 + 浅色胶片齿孔/撕裂虚线 + 该片小海报 + 电影名 + 纸白下箭头方块。
+   挂在被位移的 .lf-pull-layer 之外、自身 fixed；长廊一露出（.lf-foot-engaged）就隐去。 */
 .lf-foot-entry {
   position: fixed;
   left: 50%;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + clamp(6px, 1.5vh, 16px));
-  z-index: 30;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 56px;
+  max-width: calc(100vw - 24px);
+  margin: 0;
+  padding: 7px 9px 2px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: #1c1a17;
+  color: #f2eee4;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.26);
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.32s ease, opacity 0.25s ease, background-color 0.25s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+/* 向外扩散的细呼吸环：让深色票根在深色页面上也有存在感，但不刺眼 */
+.lf-foot-entry::after { content: none; }
+.lf-foot-entry-sprockets {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background-image: repeating-linear-gradient(90deg, rgba(242, 238, 228, 0.24) 0 5px, transparent 5px 11px);
+  pointer-events: none;
+}
+.lf-foot-entry-poster {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 36px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: #f2eee4;
-  opacity: 0.5;
-  cursor: pointer;
-  transform: translateX(-50%);
-  transition: opacity 0.3s ease, visibility 0s linear 0s;
-  -webkit-tap-highlight-color: transparent;
+  flex-shrink: 0;
+  width: 28px;
+  height: 38px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: #0a0907;
+  color: rgba(242, 238, 228, 0.7);
 }
-.lf-foot-entry svg {
-  width: 18px;
-  height: 18px;
+.lf-foot-entry-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
   display: block;
-  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.6));
-  animation: lf-foot-entry-drift 2.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
-.lf-foot-entry:hover { opacity: 0.95; }
+.lf-foot-entry-poster svg { width: 16px; height: 16px; }
+.lf-foot-entry-perf {
+  align-self: stretch;
+  margin: 7px 0 1px;
+  border-left: 1px dashed rgba(242, 238, 228, 0.22);
+}
+.lf-foot-entry-title {
+  min-width: 0;
+  max-width: min(46vw, 320px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #f2eee4;
+}
+.lf-foot-entry-arrow {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 3px;
+  background: #f2eee4;
+  color: #141310;
+}
+.lf-foot-entry-arrow svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  animation: lf-foot-entry-drift 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+.lf-foot-entry:hover {
+  background: #25231e;
+  transform: translateX(-50%) translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+.lf-foot-entry:hover .lf-foot-entry-arrow svg { animation-play-state: paused; }
+.lf-foot-entry:active { transform: translateX(-50%) translateY(-1px); }
 .lf-foot-entry:focus-visible {
-  opacity: 0.95;
-  outline: 1px solid rgba(242, 238, 228, 0.55);
-  outline-offset: 2px;
-  border-radius: 4px;
+  outline: 2px solid rgba(242, 238, 228, 0.85);
+  outline-offset: 3px;
 }
-.lf-foot-entry:hover svg { animation-play-state: paused; }
 html.lf-foot-engaged .lf-foot-entry {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
   transition: opacity 0.2s ease, visibility 0s linear 0.2s;
 }
+html.lf-foot-engaged .lf-foot-entry::after { animation: none; }
 @keyframes lf-foot-entry-drift {
-  0%, 100% { transform: translate3d(0, 0, 0); }
-  50% { transform: translate3d(0, 5px, 0); }
+  0%, 100% { transform: translate3d(0, -2px, 0); }
+  50% { transform: translate3d(0, 2px, 0); }
+}
+@keyframes lf-foot-entry-halo {
+  0% { opacity: 0.6; transform: scale(1); }
+  75%, 100% { opacity: 0; transform: scale(1.12, 1.38); }
+}
+@media (max-width: 640px) {
+  .lf-foot-entry {
+    height: 52px;
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+    gap: 9px;
+    padding: 7px 8px 2px 8px;
+  }
+  .lf-foot-entry-poster { width: 25px; height: 34px; }
+  .lf-foot-entry-title { max-width: min(46vw, 190px); font-size: 11.5px; letter-spacing: 0.07em; }
+  .lf-foot-entry-arrow { width: 29px; height: 29px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .lf-foot-entry svg { animation: none; }
+  .lf-foot-entry-arrow svg,
+  .lf-foot-entry::after { animation: none; }
 }
 
 /* 共享元素转场（View Transitions API）：根快照墨黑底防交替露白；
@@ -722,12 +830,27 @@ html.lf-foot-engaged .lf-foot-entry {
 }
 html.lf-foot-engaged .lf-artfoot { visibility: visible; }
 html.lf-foot-open .lf-artfoot { pointer-events: auto; }
+/* 完全展开到位后前景层整条底边已在视口顶之上：隐藏并关掉指针事件，
+   防止窄屏长页面的残留部分或固定子元素盖住回廊、吃掉回廊的拖动/返回点击。
+   关闭动画第一帧 cur 回落即摘下 lf-foot-open 恢复可见（此刻前景层仍在屏幕外，画面无跳变）。 */
+html.lf-foot-open .lf-pull-layer {
+  visibility: hidden;
+  pointer-events: none;
+}
 /* 长廊未露出时，内部任何元素都不得可见：子级一旦写 visibility: visible（如减弱动效里
    只保留第 1 格的那条 !important）就会穿透父级的 hidden，让长廊常驻盖在顶部下拉页眉上 */
 html:not(.lf-foot-engaged) .lf-artfoot,
 html:not(.lf-foot-engaged) .lf-artfoot * { visibility: hidden !important; }
-html.lf-foot-engaged .lf-pull-layer { transition: none !important; }
-html.lf-foot-engaged .hero-kenburns { animation-play-state: paused; }
+html.lf-foot-engaged .lf-pull-layer,
+html.lf-foot-lifting .lf-pull-layer { transition: none !important; }
+html.lf-foot-lifting .lf-pull-layer { will-change: transform; }
+html.lf-foot-lifting .lf-pull-layer,
+html.lf-foot-lifting .lf-pull-layer * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html.lf-foot-engaged .hero-kenburns,
+html.lf-foot-lifting .hero-kenburns { animation-play-state: paused; }
 /* 长廊一露出，顶部下拉页眉整层隐藏：即使 --lf-pull 因任何原因没归零，
    也绝不会出现长廊压在页眉上的画面 */
 html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
@@ -1178,27 +1301,40 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
   letter-spacing: 0.32em;
   color: rgba(250, 247, 239, 0.58);
 }
+/* 回廊右上角返回票根：与底部入口同款的深色 35mm 胶片票根（深墨底 + 纸白细边 + 顶部齿孔 + 撕裂虚线） */
 .lf-roll-chip {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 5px 11px 5px 5px;
-  background: #f2eee4;
-  color: #141310;
-  border-radius: 3px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  padding: 10px 11px 5px 6px;
+  border: 0;
+  background: #1c1a17;
+  color: #f2eee4;
+  border-radius: 5px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.26);
   cursor: pointer;
   text-align: left;
   transition: background-color 0.25s ease;
 }
-.lf-roll-chip:hover { background: #fffdf7; }
+.lf-roll-chip-sprockets {
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  top: 3px;
+  height: 4px;
+  border-radius: 1px;
+  background-image: repeating-linear-gradient(90deg, rgba(242, 238, 228, 0.24) 0 4px, transparent 4px 9px);
+  pointer-events: none;
+}
+.lf-roll-chip:hover { background: #25231e; }
 .lf-roll-chip:hover svg { transform: translateY(-2px); }
 .lf-roll-chipposter {
   width: 24px;
   height: 34px;
   object-fit: cover;
-  border-radius: 1px;
-  background: #141310;
+  border-radius: 2px;
+  background: #0a0907;
   flex: 0 0 auto;
 }
 .lf-roll-chiptext {
@@ -1207,15 +1343,17 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
   gap: 3px;
   min-width: 0;
   max-width: 190px;
+  padding-left: 10px;
+  border-left: 1px dashed rgba(242, 238, 228, 0.2);
 }
 .lf-roll-chiptitle {
   font-family: var(--font-serif);
-  font-weight: 600;
-  font-size: 10px;
+  font-weight: 500;
+  font-size: 11px;
   line-height: 1.15;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.11em;
   text-transform: uppercase;
-  color: #141310;
+  color: #f2eee4;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1227,15 +1365,16 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
   line-height: 1.15;
   letter-spacing: 0.2em;
   text-transform: uppercase;
-  color: rgba(20, 19, 16, 0.55);
+  color: rgba(242, 238, 228, 0.55);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.lf-roll-chip svg {
+.lf-roll-chip > svg {
   width: 14px;
   height: 14px;
   flex: 0 0 auto;
+  color: #f2eee4;
   transition: transform 0.3s ease;
 }
 
@@ -1324,7 +1463,8 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
   .lf-roll-chipmeta { display: none; }
   .lf-roll-chiptext { max-width: 120px; }
   .lf-roll-chipposter { width: 20px; height: 28px; }
-  .lf-roll-chip { padding: 4px 9px 4px 4px; }
+  .lf-roll-chip { padding: 9px 9px 4px 5px; gap: 8px; }
+  .lf-roll-chiptext { padding-left: 8px; }
 }
 @media (max-height: 560px) {
   .lf-roll-chipposter { width: 22px; height: 32px; }
@@ -1351,3 +1491,31 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
   .lf-roll-quotes,
   .lf-roll-head { transform: none !important; }
 }
+
+/* 评分徽章行：任何屏宽/响应式分栏下都保持单行，宽度不够时由 JS 写入 --lf-rate-scale 等比缩小 */
+.lf-rate-row {
+  --lf-rate-scale: 1;
+  gap: calc(16px * var(--lf-rate-scale));
+}
+.lf-rate-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  gap: calc(8px * var(--lf-rate-scale));
+}
+.lf-rate-icon {
+  width: calc(34px * var(--lf-rate-scale));
+  height: calc(34px * var(--lf-rate-scale));
+  flex-shrink: 0;
+  object-fit: contain;
+}
+.lf-rate-value {
+  font-size: calc(22px * var(--lf-rate-scale));
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+.lf-rate-tvmaze-label { font-size: calc(12px * var(--lf-rate-scale)); }
+.lf-rate-tvmaze-value { font-size: calc(22px * var(--lf-rate-scale)); line-height: 1; }

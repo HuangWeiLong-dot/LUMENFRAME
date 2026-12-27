@@ -1010,7 +1010,7 @@ export default function App() {
   // 底部页脚揭示（Footer Reveal）：只挂在影片详情页；与顶部页眉下拉互为镜像。
   // 长廊一开始露出就收起下拉页眉（collapsePull），两个 reveal 互斥，不会同时位移。
   const footEnabled = view === 'movie' && !!movie && !introActive
-  const { open: footOpen, close: closeFoot, expand: openFoot } =
+  const { close: closeFoot, expand: openFoot } =
     useFootReveal(footEnabled, `${view}:${movie?.id ?? ''}`, collapsePull)
 
   return (
@@ -1037,12 +1037,11 @@ export default function App() {
           posters={posters}
           reviews={reviews}
           awards={awards}
-          open={footOpen}
           onClose={closeFoot}
         />
       )}
-      {/* 长廊入口：固定在浏览器窗口最下方正中的小箭头。挂在被位移的页面层之外，
-          不跟随滚动 / 下拉页眉 / 长廊上移；点它直接整屏展开长廊。长廊展开期间自动隐去 */}
+      {/* 长廊入口：底部居中的深色 35mm 胶片票根（与回廊右上角深色返回票根首尾呼应）。
+          挂在被位移的页面层之外，点它整页向上抬起展开回廊；回廊一露出立即隐去 */}
       {footEnabled && (
         <button
           type="button"
@@ -1050,12 +1049,27 @@ export default function App() {
           onClick={openFoot}
           aria-label={t('artfoot.entry')}
           title={t('artfoot.entry')}
-          tabIndex={footOpen ? -1 : 0}
-          aria-hidden={footOpen || undefined}
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <polyline points="5 9.5 12 16.5 19 9.5" />
-          </svg>
+          <span className="lf-foot-entry-sprockets" aria-hidden="true" />
+          <span className="lf-foot-entry-poster" aria-hidden="true">
+            {(posterFor(movie, 'w185') || detailPoster) ? (
+              <img src={posterFor(movie, 'w185') || detailPoster} alt="" draggable={false} />
+            ) : (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="1.5" />
+                <line x1="7" y1="5" x2="7" y2="19" />
+                <line x1="17" y1="5" x2="17" y2="19" />
+              </svg>
+            )}
+          </span>
+          <span className="lf-foot-entry-perf" aria-hidden="true" />
+          <span className="lf-foot-entry-title">{movie?.title || movie?.name || ''}</span>
+          <span className="lf-foot-entry-arrow" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 5v14" />
+              <path d="m5.5 12.5 6.5 6.5 6.5-6.5" />
+            </svg>
+          </span>
         </button>
       )}
       {/* 前景页面层：整体在页眉之上，只用暗投影像形成层级，不放白边；

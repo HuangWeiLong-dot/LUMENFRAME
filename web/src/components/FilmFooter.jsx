@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { posterUrl } from '../api'
 import { useI18n } from '../i18n'
 import { createRollGL } from '../rollGl'
+import { getCorridorGrainUrl } from '../grain'
 import { ceremonyEn, categoryEn } from '../awardsEn'
 
 // 影片详情页 · 页脚「艺术长廊」（版式与信息结构对照 siena.film 主页）：
@@ -196,10 +197,23 @@ export default function FilmFooter({
   posters = [],
   reviews = [],
   awards = [],
-  open = false,
   onClose,
 }) {
   const { t } = useI18n()
+  // open 直接跟随 <html> 的 lf-foot-open 类（由 useFootReveal 在抬升到位时写入），
+  // 避免 App 因 open 布尔值变化重渲染整棵 DetailStage 子树（消掉展开收尾时的长任务卡顿）
+  const [open, setOpen] = useState(() => typeof document !== 'undefined' && document.documentElement.classList.contains('lf-foot-open'))
+  useEffect(() => {
+    const html = document.documentElement
+    const sync = () => {
+      const v = html.classList.contains('lf-foot-open')
+      setOpen((prev) => (prev === v ? prev : v))
+    }
+    sync()
+    const mo = new MutationObserver(sync)
+    mo.observe(html, { attributes: true, attributeFilter: ['class'] })
+    return () => mo.disconnect()
+  }, [])
   const rootRef = useRef(null)
   const rollRef = useRef(null)
   const canvasRef = useRef(null)
@@ -393,29 +407,12 @@ export default function FilmFooter({
     return arr
   }, [items.length, movieId])
 
-  // 全屏颗粒贴图：运行时画一张真正的随机噪点（不用 feTurbulence，避免缩放后出现细线 / 摩尔纹）
+  // 全屏颗粒贴图：与首页共用同一生成器（160×160 单色随机噪点），不用 feTurbulence 避免细线 / 摩尔纹
   useEffect(() => {
     const el = rootRef.current
     if (!el) return
-    try {
-      const size = 160
-      const c = document.createElement('canvas')
-      c.width = size
-      c.height = size
-      const ctx = c.getContext('2d')
-      if (!ctx) return
-      const img = ctx.createImageData(size, size)
-      const d = img.data
-      for (let i = 0; i < d.length; i += 4) {
-        const v = (Math.random() * 255) | 0
-        d[i] = v
-        d[i + 1] = v
-        d[i + 2] = v
-        d[i + 3] = 255
-      }
-      ctx.putImageData(img, 0, 0)
-      el.style.setProperty('--lf-grain', `url(${c.toDataURL('image/png')})`)
-    } catch { /* 忽略：拿不到 canvas 时保留纯色暗场 */ }
+    const u = getCorridorGrainUrl()
+    if (u) el.style.setProperty('--lf-grain', u)
   }, [])
 
   // 收起时对键盘/读屏完全不可达；展开后才恢复可交互
@@ -616,16 +613,15 @@ export default function FilmFooter({
     s.raf = requestAnimationFrame(step)
   }, [paint, drawGL])
 
-  // 展开时测量画框几何并初始化 WebGL（只做一次，尺寸变化时重新量）
+  // WebGL 预热与几何测量：详情页挂载后的空闲期就建好上下文、编译 shader 并量好画框，
+  // 再分批把前 10 张纹理抓取解码上传到 GPU（错峰小批量，不跟详情页首屏抢带宽）。
+  // 这样点底部箭头进入回廊时不再有「建上下文 + 编译 + 首张贴图上传」的集中卡顿。
+  // （父层只是 visibility:hidden 不是 display:none，offsetWidth/offsetLeft 在隐藏期也能量到真实值。）
   useEffect(() => {
-    if (!open) return undefined
     const canvas = canvasRef.current
     const roll = rollRef.current
     if (!canvas || !roll) return undefined
     const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-    if (!reduced && !glRef.current) glRef.current = createRollGL(canvas)
-    const glw = glRef.current
-
     const measure = () => {
       const frameEl = roll.querySelector('.lf-roll-frame')
       if (!frameEl) return
@@ -665,18 +661,65 @@ export default function FilmFooter({
         },
         sheetRect,
       }
-      if (glw) glw.resize(W * dpr, H * dpr)
+      if (glRef.current) glRef.current.resize(W * dpr, H * dpr)
     }
+
+    // 在长廊露出前先摆好每格位置并画出首帧 WebGL：避免抬起过程中 20 格叠在同一屏、
+    // 或等 open=true（抬升结束）才第一次 paint/drawGL 导致尾帧突然一跳
     measure()
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    stateRef.current.pos = 0
+    stateRef.current.target = 0
+    paint()
+    let rafPre = requestAnimationFrame((ts) => { measure(); paint(); drawGL(ts) })
+
+    let cancelled = false
+    const timers = []
+    const schedule = (fn, ms) => {
+      const id = setTimeout(() => { if (!cancelled) fn() }, ms)
+      timers.push(id)
+    }
+    // 延到详情页首屏稳定后再做 GL 初始化与贴图预热
+    schedule(() => {
+      if (!reduced && !glRef.current) glRef.current = createRollGL(canvas)
+      measure()
+      drawGL(performance.now())
+      const glw = glRef.current
+      if (glw) {
+        for (let i = 0; i < Math.min(itemsRef.current.length, 10); i += 2) {
+          schedule(() => {
+            const list = itemsRef.current
+            for (const j of [i, i + 1]) {
+              if (list[j]?.src) glw.tex(list[j].src)
+            }
+            drawGL(performance.now())
+          }, i * 55)
+        }
+      }
+    }, 450)
+
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      measure()
+      if (!openRef.current) drawGL(performance.now())
+    }) : null
     if (ro) ro.observe(roll)
     window.addEventListener('resize', measure)
     return () => {
+      cancelAnimationFrame(rafPre)
+      cancelled = true
+      timers.forEach(clearTimeout)
       if (ro) ro.disconnect()
       window.removeEventListener('resize', measure)
     }
-    // 图片素材异步到达时展品数量会变（海报格可能后到），重测一次海报矩形与画框
-  }, [open, items.length])
+    // 换片或海报格数量变化时重新量画框并补预热
+  }, [movie?.id, items.length, paint, drawGL])
+
+  // 未展开时素材异步更新也同步一次 DOM 兜底位置，保证 .lf-artfoot 一露出就是干净的第一屏
+  useEffect(() => {
+    if (open) return
+    stateRef.current.pos = 0
+    stateRef.current.target = 0
+    paint()
+  }, [open, items.length, paint])
 
   // 展开 / 换片：回到第一屏并启动循环；收起时停循环
   useEffect(() => {
@@ -1126,6 +1169,7 @@ export default function FilmFooter({
           tabIndex={open ? 0 : -1}
           aria-label={t('artfoot.back')}
         >
+          <span className="lf-roll-chip-sprockets" aria-hidden="true" />
           {chipPoster && <img src={chipPoster} alt="" className="lf-roll-chipposter" draggable={false} />}
           <span className="lf-roll-chiptext">
             <span className="lf-roll-chiptitle">{title}</span>

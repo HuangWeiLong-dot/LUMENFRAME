@@ -228,9 +228,9 @@ export default function PersonPage({ personId, seed = null, onBack, onOpenShow, 
   const panePadding = 'px-6 sm:px-10 xl:px-12'
 
   return (
-    <section className="relative h-[100svh] w-full overflow-hidden bg-ink text-paper">
-      {/* 满幅肖像背景：与详情页舞台同一套墨黑渐变与胶片颗粒 */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+    <section className="relative min-h-[100svh] w-full overflow-x-clip bg-ink text-paper lg:h-[100svh] lg:overflow-hidden">
+      {/* 肖像背景：窄屏铺在首屏并渐隐进墨黑底，下方作品列表自然衔接；桌面铺满整屏 */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-[108svh] overflow-hidden lg:inset-0 lg:h-auto">
         {bgSrc ? (
           <img
             src={bgSrc}
@@ -238,16 +238,18 @@ export default function PersonPage({ personId, seed = null, onBack, onOpenShow, 
             className="hero-kenburns h-full w-full object-cover object-[50%_22%] opacity-70"
           />
         ) : null}
-        <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(20,19,16,0.88)_0%,rgba(20,19,16,0.86)_44%,rgba(20,19,16,0.9)_60%,rgba(20,19,16,0.94)_100%)]" />
-        <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(20,19,16,0.82)_0%,rgba(20,19,16,0.35)_28%,rgba(20,19,16,0.5)_72%,rgba(20,19,16,0.94)_100%)]" />
+        <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(20,19,16,0.88)_0%,rgba(20,19,16,0.8)_48%,rgba(20,19,16,0.96)_88%,#141310_100%)] lg:hidden" />
+        <div className="absolute inset-0 hidden bg-[linear-gradient(90deg,rgba(20,19,16,0.88)_0%,rgba(20,19,16,0.86)_44%,rgba(20,19,16,0.9)_60%,rgba(20,19,16,0.94)_100%)] lg:block" />
+        <div className="absolute inset-0 hidden bg-[linear-gradient(180deg,rgba(20,19,16,0.82)_0%,rgba(20,19,16,0.35)_28%,rgba(20,19,16,0.5)_72%,rgba(20,19,16,0.94)_100%)] lg:block" />
         <div className="film-grain absolute inset-0" />
       </div>
 
-      <div className="relative z-10 flex h-full flex-col pt-16 sm:pt-[72px] lg:flex-row">
-        {/* ================= 左半栏（主信息栏）：返回 + 大幅肖像（共享元素落点）+ 姓名 / 元信息 / 传记 ================= */}
+      {/* 窄屏整页一条纵向滚动流；lg 及以上左右两栏独立滚动 */}
+      <div className="relative z-10 flex flex-col pt-16 sm:pt-[72px] lg:h-full lg:flex-row">
+        {/* ================= 主信息栏：返回 + 肖像（共享元素落点）+ 姓名 / 元信息 / 传记 ================= */}
         <div
           data-pane="poster"
-          className={`lf-scroll-y order-1 max-h-[58svh] min-h-0 w-full shrink-0 overflow-x-hidden overflow-y-auto pb-10 pt-3 sm:pt-4 lg:h-full lg:max-h-none lg:w-[42%] lg:pt-5 ${panePadding}`}
+          className={`lf-scroll-y order-1 w-full pt-3 pb-8 sm:pt-4 lg:h-full lg:min-h-0 lg:w-[42%] lg:shrink-0 lg:overflow-x-hidden lg:overflow-y-auto lg:pb-10 lg:pt-5 ${panePadding}`}
         >
           <div className="flex h-5 items-center">
             <button
@@ -314,7 +316,7 @@ export default function PersonPage({ personId, seed = null, onBack, onOpenShow, 
         {/* ================= 右半栏：参演 / 导演 / 编剧作品（电影 + 剧集） ================= */}
         <div
           data-pane="gallery"
-          className={`lf-scroll-y order-2 min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto pb-16 pt-3 sm:pt-4 lg:h-full lg:pt-5 ${panePadding}`}
+          className={`lf-scroll-y order-2 w-full min-w-0 pt-2 pb-20 sm:pt-4 lg:h-full lg:min-h-0 lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto lg:pb-16 lg:pt-5 ${panePadding}`}
         >
           {error && <p className="text-sm text-red-300">{error}</p>}
 
