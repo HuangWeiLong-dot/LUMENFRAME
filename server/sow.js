@@ -116,10 +116,13 @@ export async function getSpecs(imdbId, title, year) {
   if (fail && Date.now() - fail < FAIL_TTL) return { found: false }
 
   // 2) 文件永久缓存
+  // 缓存文件只按 imdbId 命名，必须核对页面 URL 的年份，防止不同 title/year 参数写串缓存
   const cacheFile = path.join(CACHE_DIR, `${imdbId}.json`)
   try {
     const cached = JSON.parse(await readFile(cacheFile, 'utf8'))
-    return { found: true, specs: cached, cache: 'hit' }
+    if (cached?.url && new URL(cached.url).pathname.endsWith(`-${year}`)) {
+      return { found: true, specs: cached, cache: 'hit' }
+    }
   } catch {}
 
   // 3) 实时抓取
@@ -129,11 +132,9 @@ export async function getSpecs(imdbId, title, year) {
     await mkdir(CACHE_DIR, { recursive: true })
     await writeFile(cacheFile, JSON.stringify(specs, null, 2), 'utf8')
     return { found: true, specs, cache: 'miss' }
-  } catch (e) {
-    if (e instanceof SpecNotFound) {
-      failCache.set(imdbId, Date.now())
-      return { found: false }
-    }
-    throw e
+  } catch {
+    // 未收录 / 上游超时 / 被拦都按“查不到”处理并短期缓存，不向上抛 502
+    failCache.set(imdbId, Date.now())
+    return { found: false }
   }
 }

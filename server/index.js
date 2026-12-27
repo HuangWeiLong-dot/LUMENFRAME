@@ -13,7 +13,8 @@ import { searchSubtitles, downloadSubtitle } from './subtitles.js'
 import sourcesRouter from './sources.js'
 
 const TMDB_API = process.env.TMDB_BASE || 'https://api.themoviedb.org/3'
-const TMDB_IMG = 'https://image.tmdb.org/t/p'
+// 图片 CDN 地址可覆盖：国内服务器若使用可直连的图片镜像，配 TMDB_IMAGE_BASE 即可（与 TMDB_BASE 同理）
+const TMDB_IMG = process.env.TMDB_IMAGE_BASE || 'https://image.tmdb.org/t/p'
 
 // TMDB 剧集类型 ID（稳定），用于把 TVmaze 的 genre 字符串映射到 TMDB discover/tv 的 with_genres
 const TMDB_TV_GENRES = {
@@ -46,10 +47,15 @@ if (process.env.TMDB_PROXY) {
 
 const app = express()
 
-// 前端与 API 分域部署时（GitHub Pages + Vercel）需要跨域许可。
-// 全部接口都是只读 GET、不携带凭证，直接放行任意来源。
+// 前端与 API 分域部署时（GitHub Pages + 独立 API 域名）需要跨域许可。
+// 不携带凭证，直接放行任意来源。POST /api/search/imdb-ratings 带 JSON 请求体，
+// 会先发 preflight（Access-Control-Request-Headers: content-type），
+// 预检响应必须显式放行 Content-Type，否则浏览器直接拦截。
 app.use((req, res, next) => {
   res.set('Access-Control-Allow-Origin', '*')
+  res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS')
+  res.set('Access-Control-Allow-Headers', 'Content-Type')
+  res.set('Access-Control-Max-Age', '86400')
   if (req.method === 'OPTIONS') return res.sendStatus(204)
   next()
 })
@@ -90,11 +96,14 @@ async function getImage(path, size) {
   const key = `${size}:${path}`
   if (imgInFlight.has(key)) return imgInFlight.get(key)
   const p = (async () => {
-    // TMDB 经代理访问偶发抖动，失败重试一次
+    // TMDB 经代理访问偶发抖动，失败重试一次；
+    // 每次尝试限时 10s，避免上游卡死时请求一直挂到反代超时（Nginx 60s → 504 + 无 CORS 头）
     let lastErr
     for (let attempt = 0; attempt < 2; attempt++) {
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), 10000)
       try {
-        const upstream = await fetch(`${TMDB_IMG}/${size}${path}`)
+        const upstream = await fetch(`${TMDB_IMG}/${size}${path}`, { signal: ctrl.signal })
         if (upstream.ok) {
           return {
             buf: Buffer.from(await upstream.arrayBuffer()),
@@ -104,6 +113,8 @@ async function getImage(path, size) {
         lastErr = new Error(`image ${upstream.status}`)
       } catch (e) {
         lastErr = e
+      } finally {
+        clearTimeout(timer)
       }
       await new Promise((r) => setTimeout(r, 300))
     }
@@ -1364,7 +1375,9 @@ app.get('/api/specs/:imdbId', async (req, res) => {
     res.set('x-cache', result.cache)
     res.json({ found: true, ...result.specs })
   } catch (e) {
-    res.status(502).json({ error: e.message })
+    // 上游抓取失败也按“暂无参数”返回 200：Cloudflare 会把源站 502 替换成自己的错误页并
+    // 丢掉 Access-Control-Allow-Origin，浏览器端就变成一条跨域报错；前端本就按 found:false 隐藏该区块
+    res.json({ found: false })
   }
 })
 
@@ -1384,7 +1397,8 @@ app.get('/api/image', async (req, res) => {
     res.set('Cache-Control', 'public, max-age=604800, immutable')
     res.send(buf)
   } catch (e) {
-    res.status(502).json({ error: e.message })
+    // 用 503 而不是 502：Cloudflare 会用纯文本错误页覆盖 502/504，跨域头随之丢失
+    res.status(503).json({ error: e.message })
   }
 })
 
@@ -1524,7 +1538,8 @@ app.get('/api/tv/image', async (req, res) => {
     res.set('Cache-Control', 'public, max-age=604800, immutable')
     res.send(buf)
   } catch (e) {
-    res.status(502).json({ error: e.message })
+    // 用 503 而不是 502：Cloudflare 会用纯文本错误页覆盖 502/504，跨域头随之丢失
+    res.status(503).json({ error: e.message })
   }
 })
 
