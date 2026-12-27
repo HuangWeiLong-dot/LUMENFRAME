@@ -95,5 +95,13 @@ jobs:
             wait_http http://127.0.0.1:3002/ "Node API :3002"
             wait_http http://127.0.0.1:8000/ "FilmGrab :8000"
 
+            # nginx 在启动时缓存了上游容器 IP；compose 重建容器后 IP 可能变化，
+            # 不 reload 会一直转发到旧 IP 返回 502（api.lumenframe.cc 整站后端不可用）
+            if docker ps --format "{{.Names}}" | grep -qx nginx; then
+              docker exec nginx nginx -t >/dev/null
+              docker exec nginx nginx -s reload
+              echo "  ✓ nginx 已 reload（重新解析上游容器 IP）"
+            fi
+
             docker ps --filter name=lumenframe --format "{{.Names}} {{.Status}}"
           '
