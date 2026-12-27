@@ -1162,25 +1162,28 @@ export default function FilmFooter({
         <span ref={counterRef} className="lf-roll-count tabular-nums" aria-hidden="true">
           {items.length ? `01 / ${pad2(items.length)}` : ''}
         </span>
-        <button
-          type="button"
-          className="lf-roll-chip"
-          onClick={requestClose}
-          tabIndex={open ? 0 : -1}
-          aria-label={t('artfoot.back')}
-        >
-          <span className="lf-roll-chip-sprockets" aria-hidden="true" />
-          {chipPoster && <img src={chipPoster} alt="" className="lf-roll-chipposter" draggable={false} />}
-          <span className="lf-roll-chiptext">
-            <span className="lf-roll-chiptitle">{title}</span>
-            <span className="lf-roll-chipmeta">
-              {[year, runtime].filter(Boolean).join(' · ') || t('artfoot.back')}
+        {/* 返回票根默认藏在屏幕右侧，鼠标移到右上角热区才从右侧滑出 */}
+        <div className="lf-roll-chip-dock">
+          <button
+            type="button"
+            className="lf-roll-chip"
+            onClick={requestClose}
+            tabIndex={open ? 0 : -1}
+            aria-label={t('artfoot.back')}
+          >
+            <span className="lf-roll-chip-sprockets" aria-hidden="true" />
+            {chipPoster && <img src={chipPoster} alt="" className="lf-roll-chipposter" draggable={false} />}
+            <span className="lf-roll-chiptext">
+              <span className="lf-roll-chiptitle">{title}</span>
+              <span className="lf-roll-chipmeta">
+                {[year, runtime].filter(Boolean).join(' · ') || t('artfoot.back')}
+              </span>
             </span>
-          </span>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <line x1="12" y1="19" x2="12" y2="5" /><polyline points="6 11 12 5 18 11" />
-          </svg>
-        </button>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="12" y1="19" x2="12" y2="5" /><polyline points="6 11 12 5 18 11" />
+            </svg>
+          </button>
+        </div>
       </header>
     </footer>
   )

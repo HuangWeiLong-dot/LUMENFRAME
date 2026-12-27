@@ -436,12 +436,22 @@ html.lf-pull-resetting .lf-pull-layer {
 
 /* 长廊入口（影片详情页）：底部居中的深色 35mm 胶片票根，与回廊右上角深色返回票根（.lf-roll-chip）成对。
    深墨底 #1c1a17 无描边 + 柔和浅阴影 + 暖纸白文字 + 浅色胶片齿孔/撕裂虚线 + 该片小海报 + 电影名 + 纸白下箭头方块。
-   挂在被位移的 .lf-pull-layer 之外、自身 fixed；长廊一露出（.lf-foot-engaged）就隐去。 */
-.lf-foot-entry {
+   挂在被位移的 .lf-pull-layer 之外；桌面端默认藏在屏幕下方，鼠标移到底部热区（.lf-foot-dock）才从下方滑出；
+   长廊一露出（.lf-foot-engaged）整个热区与票根一起隐去。 */
+.lf-foot-dock {
   position: fixed;
   left: 50%;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+  bottom: 0;
   z-index: 40;
+  width: min(calc(100vw - 24px), 440px);
+  height: calc(env(safe-area-inset-bottom, 0px) + 84px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.lf-foot-entry {
+  position: absolute;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
   display: flex;
   align-items: center;
   gap: 11px;
@@ -456,8 +466,31 @@ html.lf-pull-resetting .lf-pull-layer {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.26);
   cursor: pointer;
   transform: translateX(-50%);
-  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.32s ease, opacity 0.25s ease, background-color 0.25s ease;
+  transition: transform 0.44s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.32s ease, opacity 0.25s ease, background-color 0.25s ease;
   -webkit-tap-highlight-color: transparent;
+  pointer-events: auto;
+}
+@media (hover: hover) and (pointer: fine) {
+  .lf-foot-dock {
+    pointer-events: auto;
+  }
+  .lf-foot-entry {
+    pointer-events: none;
+    transform: translate(-50%, calc(100% + 28px));
+  }
+  .lf-foot-dock:hover .lf-foot-entry,
+  .lf-foot-dock:focus-within .lf-foot-entry {
+    pointer-events: auto;
+    transform: translate(-50%, 0);
+  }
+  .lf-foot-dock:hover .lf-foot-entry:hover,
+  .lf-foot-dock:focus-within .lf-foot-entry:hover {
+    transform: translate(-50%, -2px);
+  }
+  .lf-foot-dock:hover .lf-foot-entry:active,
+  .lf-foot-dock:focus-within .lf-foot-entry:active {
+    transform: translate(-50%, -1px);
+  }
 }
 /* 向外扩散的细呼吸环：让深色票根在深色页面上也有存在感，但不刺眼 */
 .lf-foot-entry::after { content: none; }
@@ -535,6 +568,10 @@ html.lf-pull-resetting .lf-pull-layer {
 .lf-foot-entry:focus-visible {
   outline: 2px solid rgba(242, 238, 228, 0.85);
   outline-offset: 3px;
+}
+html.lf-foot-engaged .lf-foot-dock {
+  visibility: hidden;
+  pointer-events: none;
 }
 html.lf-foot-engaged .lf-foot-entry {
   opacity: 0;
@@ -1301,6 +1338,16 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
   letter-spacing: 0.32em;
   color: rgba(250, 247, 239, 0.58);
 }
+/* 返回票根的悬浮感应区：贴在回廊右上角，桌面端鼠标移入时票根才从屏幕右侧滑出
+   （不悬停时票根被推到屏幕右缘之外；触屏设备保持常显） */
+.lf-roll-chip-dock {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: min(300px, calc(100vw - 2 * var(--rf-x)));
+  height: 56px;
+}
 /* 回廊右上角返回票根：与底部入口同款的深色 35mm 胶片票根（深墨底 + 纸白细边 + 顶部齿孔 + 撕裂虚线） */
 .lf-roll-chip {
   position: relative;
@@ -1315,7 +1362,18 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.26);
   cursor: pointer;
   text-align: left;
-  transition: background-color 0.25s ease;
+  transition: transform 0.46s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.25s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .lf-roll-chip {
+    pointer-events: none;
+    transform: translateX(calc(100% + var(--rf-x) + 16px));
+  }
+  .lf-roll-chip-dock:hover .lf-roll-chip,
+  .lf-roll-chip-dock:focus-within .lf-roll-chip {
+    pointer-events: auto;
+    transform: translateX(0);
+  }
 }
 .lf-roll-chip-sprockets {
   position: absolute;

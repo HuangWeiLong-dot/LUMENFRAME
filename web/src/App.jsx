@@ -1041,36 +1041,39 @@ export default function App() {
         />
       )}
       {/* 长廊入口：底部居中的深色 35mm 胶片票根（与回廊右上角深色返回票根首尾呼应）。
-          挂在被位移的页面层之外，点它整页向上抬起展开回廊；回廊一露出立即隐去 */}
+          挂在被位移的页面层之外，点它整页向上抬起展开回廊；回廊一露出立即隐去。
+          桌面端默认藏在屏幕下方，鼠标移到其位置（底部热区）才从下方滑出 */}
       {footEnabled && (
-        <button
-          type="button"
-          className="lf-foot-entry"
-          onClick={openFoot}
-          aria-label={t('artfoot.entry')}
-          title={t('artfoot.entry')}
-        >
-          <span className="lf-foot-entry-sprockets" aria-hidden="true" />
-          <span className="lf-foot-entry-poster" aria-hidden="true">
-            {(posterFor(movie, 'w185') || detailPoster) ? (
-              <img src={posterFor(movie, 'w185') || detailPoster} alt="" draggable={false} />
-            ) : (
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-                <rect x="3" y="5" width="18" height="14" rx="1.5" />
-                <line x1="7" y1="5" x2="7" y2="19" />
-                <line x1="17" y1="5" x2="17" y2="19" />
+        <div className="lf-foot-dock">
+          <button
+            type="button"
+            className="lf-foot-entry"
+            onClick={openFoot}
+            aria-label={t('artfoot.entry')}
+            title={t('artfoot.entry')}
+          >
+            <span className="lf-foot-entry-sprockets" aria-hidden="true" />
+            <span className="lf-foot-entry-poster" aria-hidden="true">
+              {(posterFor(movie, 'w185') || detailPoster) ? (
+                <img src={posterFor(movie, 'w185') || detailPoster} alt="" draggable={false} />
+              ) : (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="14" rx="1.5" />
+                  <line x1="7" y1="5" x2="7" y2="19" />
+                  <line x1="17" y1="5" x2="17" y2="19" />
+                </svg>
+              )}
+            </span>
+            <span className="lf-foot-entry-perf" aria-hidden="true" />
+            <span className="lf-foot-entry-title">{movie?.title || movie?.name || ''}</span>
+            <span className="lf-foot-entry-arrow" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 5v14" />
+                <path d="m5.5 12.5 6.5 6.5 6.5-6.5" />
               </svg>
-            )}
-          </span>
-          <span className="lf-foot-entry-perf" aria-hidden="true" />
-          <span className="lf-foot-entry-title">{movie?.title || movie?.name || ''}</span>
-          <span className="lf-foot-entry-arrow" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 5v14" />
-              <path d="m5.5 12.5 6.5 6.5 6.5-6.5" />
-            </svg>
-          </span>
-        </button>
+            </span>
+          </button>
+        </div>
       )}
       {/* 前景页面层：整体在页眉之上，只用暗投影像形成层级，不放白边；
           位移由 CSS 变量在 GPU 合成层完成，手势过程零 React 重渲染 */}
