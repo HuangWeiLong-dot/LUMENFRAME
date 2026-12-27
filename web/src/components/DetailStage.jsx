@@ -11,9 +11,11 @@ import {
   useShareCard,
   useMyRating,
   useShowMyRating,
+  useShareRatio,
   useMyJournal,
   useSheetDeck,
   SharePreview,
+  ShareRatio,
   ShareRating,
   ShareJournal,
   ShareSheetDeck,
@@ -434,6 +436,8 @@ export default function DetailStage({
   const myRating = useMyRating(movie)
   // 评分卡是否并入个人评分一行（开关在评分面板下方）
   const showMyRating = useShowMyRating()
+  // 分享卡片比例（默认比例 / 1024×1220，作用于所有卡片样式）
+  const shareRatio = useShareRatio()
   // 观影手记（一句话短评 + 观看日期，本机存储）
   const journal = useMyJournal(movie)
   // 接触印样槽位（张数 / 替换 / 拖动排序）
@@ -454,6 +458,7 @@ export default function DetailStage({
     cardImage,
     myRating: myRating.score,
     variant,
+    ratio: shareRatio.ratio,
     active: shareMode,
     backdrops,
     sheetDeck,
@@ -841,7 +846,9 @@ export default function DetailStage({
                 onPrev={() => setVariantIndex((i) => Math.max(0, i - 1))}
                 onNext={() => setVariantIndex((i) => Math.min(SHARE_VARIANTS.length - 1, i + 1))}
                 deck={sheetDeck}
+                ratio={shareRatio.ratio}
               />
+              <ShareRatio ratio={shareRatio.ratio} onChange={shareRatio.set} variant={variant} />
               {variant === 'sheet' && (
                 <ShareSheetDeck deck={sheetDeck} cardImage={cardImage} posterSrc={sharePosterSrc} />
               )}

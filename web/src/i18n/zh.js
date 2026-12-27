@@ -555,6 +555,8 @@ export default {
   // ---- 分享卡片 ----
   'share.title': '分享',
   'share.ratio': '画幅',
+  'share.ratio.default': '默认比例',
+  'share.ratio.reset': '重置为默认',
   'share.download': '下载 PNG',
   'share.copy': '复制图片',
   'share.copied': '已复制图片',

@@ -552,6 +552,8 @@ export default {
   // ---- Share card ----
   'share.title': 'Share',
   'share.ratio': 'Format',
+  'share.ratio.default': 'Default ratio',
+  'share.ratio.reset': 'Reset to default',
   'share.download': 'Download PNG',
   'share.copy': 'Copy image',
   'share.copied': 'Image copied',

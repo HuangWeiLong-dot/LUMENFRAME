@@ -5,7 +5,7 @@ import { drawImageCover, wrapText } from './canvas-utils'
 import { SCORE10_COLORS, metacriticTier, tomatometerTier, popcornTier, myRatingTier } from '../ratingStyle'
 import { WORD_W, WORD_H, WORD_BASELINE, ANTON_SOURCE } from '../wordmark'
 
-// 分享卡片：固定 2:3 竖版（传统海报比例），Canvas 直接绘制，预览与导出同源。
+// 分享卡片：默认 2:3 竖版（传统海报比例），Canvas 直接绘制，预览与导出同源。
 // 版式（参考旧 Card Studio 评分卡）：
 //   - 选中的海报 / 剧照铺满整张卡作为背景（加暗角与上下渐变压住文字）
 //   - 顶部居中：片名
@@ -16,6 +16,16 @@ import { WORD_W, WORD_H, WORD_BASELINE, ANTON_SOURCE } from '../wordmark'
 export const SHARE_CARD = { w: 1000, h: 1500, ratio: '2:3' }
 // 字标海报是横版页眉同款：16:9 横幅（不套 2:3），透明底 PNG，只留镂空字标 + 片名 + 年份。
 const HEADER_CARD = { w: 1920, h: 1080 }
+// 卡片比例选项：默认比例 / 1024×1220 比例。
+// 1024:1220 ≈ 256:305；这里只取这个宽高比，不把分辨率固定成 1024×1220：
+// 保持长边 1500 的分辨率，宽度按比例取 1500×1024/1220≈1259（所有卡片统一 1259×1500）。
+export const SHARE_RATIO_DEFAULT = 'default'
+export const SHARE_RATIO_1024_1220 = '1024x1220'
+const CARD_1024_1220 = { w: 1259, h: 1500, ratio: '1024:1220' }
+function cardSizeFor(variant, ratio) {
+  if (ratio === SHARE_RATIO_1024_1220) return CARD_1024_1220
+  return variant === 'header' ? HEADER_CARD : SHARE_CARD
+}
 // 可切换的分享卡片样式：评分卡（默认）→ 剧照一句话 → 接触印样 → 演职信息 → 观影手记 → 字标海报（固定最后）
 const BASE_VARIANTS = ['rating', 'mood', 'sheet', 'credits', 'note']
 export const SHARE_VARIANTS = [...BASE_VARIANTS, 'header']
@@ -1258,7 +1268,7 @@ function drawRatingCard(ctx, { movie, w, h, bgImg, title, yearText, pressItems }
 
 // 卡面状态与 Canvas 绘制（详情页分享模式：左栏预览 + 导出）
 // variant: 'rating' 评分卡 | 'mood' 剧照一句话 | 'sheet' 接触印样 | 'credits' 演职信息 | 'note' 观影手记 | 'header' 字标海报
-export function useShareCard({ movie, ratings, posterSrc, cardImage, myRating = null, variant = 'rating', active = true, backdrops = [], sheetDeck = null, journal = null, showMyRating = true }) {
+export function useShareCard({ movie, ratings, posterSrc, cardImage, myRating = null, variant = 'rating', ratio = SHARE_RATIO_DEFAULT, active = true, backdrops = [], sheetDeck = null, journal = null, showMyRating = true }) {
   const { t } = useI18n()
   const canvasRef = useRef(null)
   const renderSeq = useRef(0)
@@ -1276,7 +1286,7 @@ export function useShareCard({ movie, ratings, posterSrc, cardImage, myRating = 
     const canvas = canvasRef.current
     if (!canvas || !movie) return
     const seq = ++renderSeq.current
-    const { w, h } = variant === 'header' ? HEADER_CARD : SHARE_CARD
+    const { w, h } = cardSizeFor(variant, ratio)
     setBusy(true)
 
     // 先等字体与所需图片就绪，再改 canvas 尺寸（改尺寸会清屏）：
@@ -1423,7 +1433,7 @@ export function useShareCard({ movie, ratings, posterSrc, cardImage, myRating = 
     // 拿到后重绘升级为原图（每次选择只试一次，不会反复请求）。
     const preferred = candidates[0]
     if (preferred && usedSrc && usedSrc !== preferred) {
-      const key = `${cardImage}|${variant}`
+      const key = `${cardImage}|${variant}|${ratio}`
       if (healRef.current !== key) {
         healRef.current = key
         setTimeout(async () => {
@@ -1432,7 +1442,7 @@ export function useShareCard({ movie, ratings, posterSrc, cardImage, myRating = 
         }, 3500)
       }
     }
-  }, [movie, ratings, posterSrc, cardImage, myRating, variant, t, backdrops, sheetDeck, journal?.note, journal?.date, showMyRating])
+  }, [movie, ratings, posterSrc, cardImage, myRating, variant, ratio, t, backdrops, sheetDeck, journal?.note, journal?.date, showMyRating])
 
   useEffect(() => {
     if (!active) return
@@ -1482,11 +1492,11 @@ function NavArrow({ dir }) {
   )
 }
 
-export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev, onNext, deck = null }) {
+export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev, onNext, deck = null, ratio = SHARE_RATIO_DEFAULT }) {
   const { t } = useI18n()
   const variantKey = SHARE_VARIANTS[variantIndex] || SHARE_VARIANTS[0]
-  // 字标海报是横版横幅（非 2:3）：按宽度铺满展示，PNG 也按横幅尺寸导出
-  const isWide = variantKey === 'header'
+  // 字标海报默认是横版横幅（非 2:3）：按宽度铺满展示；切到 1024×1220 比例后与服务端一致按竖版展示
+  const isWide = variantKey === 'header' && ratio !== SHARE_RATIO_1024_1220
   const isSheet = variantKey === 'sheet'
   const arrowCls = 'absolute top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center border border-paper/20 bg-ink/40 text-paper/60 transition hover:border-paper hover:bg-paper/10 hover:text-paper'
 
@@ -1529,7 +1539,7 @@ export function SharePreview({ share, variantIndex = 0, variantCount = 1, onPrev
       ro?.disconnect()
       window.removeEventListener('resize', measure)
     }
-  }, [variantKey, share.canvasRef])
+  }, [variantKey, ratio, share.canvasRef])
 
   const tiles = (share.sheetTiles?.length ? share.sheetTiles : (share.sheetLayoutRef?.current || []))
 
@@ -1885,6 +1895,73 @@ export function useShowMyRating() {
     })
   }, [])
   return { on, toggle }
+}
+
+// 分享卡片比例偏好：默认比例 / 1024×1220 比例，全局记住在本机
+const SHARE_RATIO_KEY = 'lumenframe:share-ratio:v1'
+export function useShareRatio() {
+  const [ratio, setRatio] = useState(() => {
+    try {
+      return localStorage.getItem(SHARE_RATIO_KEY) === SHARE_RATIO_1024_1220 ? SHARE_RATIO_1024_1220 : SHARE_RATIO_DEFAULT
+    } catch {
+      return SHARE_RATIO_DEFAULT
+    }
+  })
+  const set = useCallback((next) => {
+    const v = next === SHARE_RATIO_1024_1220 ? SHARE_RATIO_1024_1220 : SHARE_RATIO_DEFAULT
+    setRatio(v)
+    try {
+      localStorage.setItem(SHARE_RATIO_KEY, v)
+    } catch {
+      /* 本地存储不可用时仅保留本页状态 */
+    }
+  }, [])
+  return { ratio, set }
+}
+
+// 分享模式左栏：卡片比例选择（默认比例 / 1024×1220 比例 / 重置为默认）
+export function ShareRatio({ ratio, onChange, variant = 'rating' }) {
+  const { t } = useI18n()
+  const custom = ratio === SHARE_RATIO_1024_1220
+  const ratioText = custom ? '1024 : 1220' : (variant === 'header' ? '16 : 9' : '2 : 3')
+  const optCls = (on) => `border px-3 py-1.5 text-[10px] uppercase tracking-[0.16em] transition ${
+    on ? 'border-paper bg-paper text-ink' : 'border-paper/20 text-paper/60 hover:border-paper/60 hover:text-paper'
+  }`
+  return (
+    <aside className="w-full min-w-0" aria-label={t('share.ratio')}>
+      <div className="flex items-center justify-between border-b border-paper/15 pb-2">
+        <span className="text-[10px] uppercase tracking-[0.3em] text-paper/45">{t('share.ratio')}</span>
+        <span className="text-[10px] uppercase tracking-[0.16em] text-paper/35">{ratioText}</span>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-pressed={!custom}
+          onClick={() => onChange(SHARE_RATIO_DEFAULT)}
+          className={optCls(!custom)}
+        >
+          {t('share.ratio.default')}
+        </button>
+        <button
+          type="button"
+          aria-pressed={custom}
+          onClick={() => onChange(SHARE_RATIO_1024_1220)}
+          className={optCls(custom)}
+        >
+          1024 × 1220
+        </button>
+        {custom && (
+          <button
+            type="button"
+            onClick={() => onChange(SHARE_RATIO_DEFAULT)}
+            className="ml-auto text-[10px] tracking-[0.08em] text-paper/45 underline-offset-4 transition hover:text-paper hover:underline"
+          >
+            {t('share.ratio.reset')}
+          </button>
+        )}
+      </div>
+    </aside>
+  )
 }
 
 export function ShareRating({ rating, showOnCard = true, onToggleShow }) {
