@@ -473,37 +473,43 @@ export default function DetailStage({
     return () => window.removeEventListener('keydown', onKey)
   }, [shareMode, onShare])
 
-  // 评分徽章行自适应单行：先按原始尺寸测量总宽，放不下时通过 --lf-rate-scale 等比缩小图标/分数/间距
+  // 评分徽章行自适应单行：同步测量自然总宽，放不下时通过 --lf-rate-scale 等比缩小图标/分数/间距。
+  // 图标宽、内外间距、字号均为 scale 的线性函数，(avail - 2) / total 可严格保证缩放后不超过可用宽度。
   const ratingsRowRef = useRef(null)
   useLayoutEffect(() => {
     const row = ratingsRowRef.current
     if (!row) return undefined
-    let raf = 0
     const fit = () => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => {
-        const avail = row.clientWidth
-        if (!avail) return
-        row.style.setProperty('--lf-rate-scale', '1')
-        const cs = window.getComputedStyle(row)
-        const gap = parseFloat(cs.columnGap || cs.gap) || 0
-        const items = Array.from(row.children)
-        let total = 0
-        items.forEach((el, i) => {
-          total += el.getBoundingClientRect().width
-          if (i > 0) total += gap
-        })
-        const scale = total > avail ? Math.max(0.45, avail / total) : 1
-        row.style.setProperty('--lf-rate-scale', String(scale))
+      const avail = row.clientWidth
+      if (!avail) return
+      row.style.setProperty('--lf-rate-scale', '1')
+      const cs = window.getComputedStyle(row)
+      const gap = parseFloat(cs.columnGap || cs.gap) || 0
+      const items = Array.from(row.children)
+      let total = 0
+      items.forEach((el, i) => {
+        total += el.getBoundingClientRect().width
+        if (i > 0) total += gap
       })
+      const scale = total > avail - 2 ? Math.min(1, (avail - 2) / total) : 1
+      row.style.setProperty('--lf-rate-scale', String(scale))
     }
     fit()
     const ro = new ResizeObserver(fit)
     ro.observe(row)
+    // .lf-share-pane 在 lg 断点切换分栏宽时有 560ms width 过渡，过渡结束后再兜底校准一次
+    let settleTimer = 0
+    const onResize = () => {
+      fit()
+      clearTimeout(settleTimer)
+      settleTimer = setTimeout(fit, 600)
+    }
+    window.addEventListener('resize', onResize)
     if (document.fonts?.ready) document.fonts.ready.then(fit).catch(() => {})
     return () => {
-      cancelAnimationFrame(raf)
       ro.disconnect()
+      clearTimeout(settleTimer)
+      window.removeEventListener('resize', onResize)
     }
   }, [movie?.id, movie?.kind, movie?.rating, ratings?.imdb, ratings?.metacritic, ratings?.rotten_tomatoes, ratings?.popcornmeter])
 
