@@ -24,7 +24,7 @@ import re
 import json
 import time
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import urljoin, urlparse, parse_qs, urlencode
 
 from curl_cffi import requests as cffi_requests
@@ -45,7 +45,11 @@ DEFAULT_SOURCES = ("flim", "tmdb", "filmgrab")
 # dvdbeaver 索引页偶发极慢、moviestillsdb 带水印：不默认启用，可通过 sources= 显式选择
 MAX_PER_SOURCE = 45
 MAX_TOTAL = 80
-_FG_DISABLED_UNTIL = 0.0   # FilmGrab 403 熔断时间戳
+# 单次请求内等待各来源的预算（秒）：到点就带着已完成来源先返回。
+# 国内机房连不上 film-grab.com 时旧逻辑会等它重试完 3×20s≈62s，超过 Nginx 60s 反代超时，
+# 变成没有 CORS 头的 504；任何来源卡住都不能再拖垮整个接口。
+AGGREGATE_BUDGET = 8.0
+_FG_DISABLED_UNTIL = 0.0   # FilmGrab 不可用熔断时间戳（403 / 超时 / 连接失败）
 
 _HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -179,9 +183,8 @@ def fetch_filmgrab(title, year=None, imdb_id=None, limit=MAX_PER_SOURCE):
     try:
         data = fg.fetch_screenshots(title, year)
     except Exception as exc:
-        # 反爬 403 时熔断 10 分钟，避免每次请求都白等 3 次重试
-        if "403" in str(exc):
-            _FG_DISABLED_UNTIL = time.time() + 600
+        # 反爬 403 熔断 10 分钟；连接超时 / 被墙等网络不可达熔断 1 小时，避免每个新片名都白等重试
+        _FG_DISABLED_UNTIL = time.time() + (600 if "403" in str(exc) else 3600)
         logger.info("FilmGrab 不可用（已跳过）: %s", exc)
         return []
     out = []
@@ -361,22 +364,33 @@ def aggregate(title, year=None, imdb_id=None, sources=None):
     if not wanted:
         wanted = list(DEFAULT_SOURCES)
 
+    global _FG_DISABLED_UNTIL
     collected = {s: [] for s in wanted}
     meta = {}
-    with ThreadPoolExecutor(max_workers=min(5, len(wanted))) as pool:
-        futures = {
-            pool.submit(_FETCHERS[s], title, year, imdb_id): s
-            for s in wanted
-        }
-        for fut in as_completed(futures):
-            sid = futures[fut]
-            try:
-                items = fut.result() or []
-                collected[sid] = items
-                meta[sid] = "ok"
-            except Exception as exc:
-                logger.warning("来源 %s 抓取失败: %s", sid, exc)
-                meta[sid] = "error"
+    pool = ThreadPoolExecutor(max_workers=min(5, len(wanted)))
+    futures = {
+        pool.submit(_FETCHERS[s], title, year, imdb_id): s
+        for s in wanted
+    }
+    done, pending = wait(futures, timeout=AGGREGATE_BUDGET)
+    for fut in done:
+        sid = futures[fut]
+        try:
+            items = fut.result() or []
+            collected[sid] = items
+            meta[sid] = "ok"
+        except Exception as exc:
+            logger.warning("来源 %s 抓取失败: %s", sid, exc)
+            meta[sid] = "error"
+    for fut in pending:
+        sid = futures[fut]
+        meta[sid] = "timeout"
+        if sid == "filmgrab":
+            _FG_DISABLED_UNTIL = time.time() + 3600
+        fut.cancel()
+        logger.warning("来源 %s 超过 %.0fs 预算仍未返回，先返回其余来源", sid, AGGREGATE_BUDGET)
+    # 不等待仍在跑上游请求的线程结束（shutdown(wait=False)），否则仍会被它们拖回长等待
+    pool.shutdown(wait=False, cancel_futures=True)
 
     # 轮转交错，避免某一家把整页占满
     merged, seen = [], set()

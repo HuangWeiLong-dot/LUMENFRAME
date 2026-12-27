@@ -125,7 +125,7 @@ def _extract_year(title):
 
 def _search_results(movie):
     """请求搜索页，返回 [(title, detail_url), ...]；无结果返回 []。"""
-    resp = _polite_get(SEARCH_URL, params={"s": movie}, timeout=20)
+    resp = _polite_get(SEARCH_URL, params={"s": movie}, timeout=8, retries=1)
     soup = BeautifulSoup(resp.text, "html.parser")
 
     results = []
@@ -299,8 +299,8 @@ def fetch_screenshots(movie, year=None):
 
     page_title, detail_url = picked
 
-    # 详情页请求失败重试 2 次（_polite_get 内置）；仍失败向上抛出由接口层处理
-    detail = _polite_get(detail_url, timeout=25)
+    # 详情页请求失败重试 1 次（_polite_get 内置）；仍失败向上抛出由接口层处理
+    detail = _polite_get(detail_url, timeout=10, retries=1)
     screenshots = _extract_screenshot_urls(detail.text, detail_url)
 
     if not screenshots:
