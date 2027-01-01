@@ -380,6 +380,7 @@ export default function DetailStage({
   onOpenPerson,
   onOpenTitle,
   sheets = {},
+  className = '',
 }) {
   const { t } = useI18n()
   const galleryRef = useRef(null)
@@ -520,7 +521,7 @@ export default function DetailStage({
 
   if (!movie) {
     return (
-      <section className="relative flex h-[100svh] w-full flex-col overflow-hidden bg-ink text-paper">
+      <section className={`relative flex h-[100svh] w-full flex-col overflow-hidden bg-ink text-paper ${className}`}>
         <div className="film-grain absolute inset-0" />
         <div className="relative z-10 flex h-full items-center gap-10 px-8 pt-20">
           <div className="aspect-[2/3] h-64 shrink-0 animate-pulse bg-paper/10" />
@@ -783,7 +784,7 @@ export default function DetailStage({
   )
 
   return (
-    <section className="relative min-h-[100svh] w-full overflow-x-clip bg-ink text-paper lg:h-[100svh] lg:overflow-hidden">
+    <section className={`relative min-h-[100svh] w-full overflow-x-clip bg-ink text-paper lg:h-[100svh] lg:overflow-hidden ${className}`}>
       {/* 剧照背景：窄屏铺在首屏顶部并向下渐隐进纯墨黑底，下方长内容干净不花；桌面铺满整屏 */}
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[108svh] overflow-hidden lg:inset-0 lg:h-auto">
         {backdropSrc ? (

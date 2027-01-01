@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 const modIdx = (v, n) => (n > 0 ? ((Math.round(v) % n) + n) % n : 0)
@@ -92,8 +92,8 @@ export function useCoverflowMotion(total, center, onFrame, onSettle) {
     targetRef.current = goal
   }, [center, total])
 
-  // 首次数据到达：定位到初始中心并立即绘制一帧
-  useEffect(() => {
+  // 首次数据到达：在首帧绘制前定位到初始中心并立即绘制一帧
+  useLayoutEffect(() => {
     if (!total) return
     if (posRef.current === 0 && centerRef.current !== 0) {
       posRef.current = centerRef.current

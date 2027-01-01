@@ -22,6 +22,13 @@ export default {
   'common.explore': 'Explore',
   'common.onCard': 'On card',
   'common.download': 'Download',
+  // ---- Title preload screen ----
+  'loading.detail': 'Gathering film data',
+  'loading.assets': 'Preparing stills & posters',
+  'loading.images': 'Warming the gallery',
+  'loading.ready': 'Ready to screen',
+  'loading.error': 'Failed to prepare this title',
+  'loading.retry': 'Retry',
 
   // ---- Header ----
   'header.discover': 'Discover',

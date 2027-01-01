@@ -198,6 +198,7 @@ export default function FilmFooter({
   reviews = [],
   awards = [],
   onClose,
+  rollbackRef,
 }) {
   const { t } = useI18n()
   // open 直接跟随 <html> 的 lf-foot-open 类（由 useFootReveal 在抬升到位时写入），
@@ -256,6 +257,7 @@ export default function FilmFooter({
     tLookX: 0,
     tLookY: 0,
     glLast: 0,
+    warmLast: 0,
     // 程序化滚动动画：入场快速滑到最后一张 / 点返回时快速滚回第一张
     anim: null,
     closing: false,
@@ -299,18 +301,23 @@ export default function FilmFooter({
       list.push({
         kind: 'still',
         key: `s:${p}`,
+        // 原图用于落定后的高清展示；w1280 预览图用于快速滚动动效途中，
+        // 这样几十上百张原图的画廊也能完整滚回第一张而不黑闪
         src: posterUrl(p, 'original'),
+        previewSrc: posterUrl(p, 'w1280'),
         w: meta?.width || 0,
         h: meta?.height || 0,
       })
     })
     sheetKeys.forEach((p) => {
       const meta = sheetMeta.get(p)
+      const sheetSrc = p === '__detail_poster__' ? detailsPoster : posterUrl(p, 'w780')
       list.push({
         kind: 'sheet',
         tilt: tilted.has(p),
         key: `p:${p}`,
-        src: p === '__detail_poster__' ? detailsPoster : posterUrl(p, 'w780'),
+        src: sheetSrc,
+        previewSrc: sheetSrc,
         w: meta?.width || 0,
         h: meta?.height || 0,
       })
@@ -436,9 +443,10 @@ export default function FilmFooter({
     else el.setAttribute('inert', '')
   }, [open])
 
-  // 只加载当前屏附近的素材：±2 屏的 WebGL 纹理 + DOM 兜底 <img>，远处清掉纹理与 src。
-  // 小画廊（<=12 张）干脆全量预热；大画廊上百张原图绝不能一次性全部下载
-  const warmAround = useCallback((active) => {
+  // 按当前位置加载素材：落定时只预热 ±2 屏高清原图；快速滚动动画中改拉 w1280 预览图并放大窗口
+  // （±8 屏），让上百张原图的大画廊也能完整滚回第一张、且沿途不出现黑帧。
+  // 小画廊（<=12 张）干脆全量预热；远处及时清掉纹理与 DOM src。
+  const warmAround = useCallback((active, preview = false) => {
     const list = itemsRef.current
     const count = list.length
     if (!count) return
@@ -446,19 +454,22 @@ export default function FilmFooter({
     const keep = new Set()
     const nextDom = new Set()
     const all = count <= 12
+    const span = preview ? 8 : 2
     const indexes = all
       ? Array.from({ length: count }, (_, i) => i)
-      : Array.from({ length: 5 }, (_, k) => mod(active + k - 2, count))
+      : Array.from({ length: span * 2 + 1 }, (_, k) => mod(active + k - span, count))
     for (const idx of indexes) {
       const it = list[idx]
       if (!it?.src) continue
-      keep.add(it.src)
+      const url = preview ? (it.previewSrc || it.src) : it.src
+      keep.add(url)
       nextDom.add(idx)
-      if (glw) glw.tex(it.src)
+      if (glw) glw.tex(url)
+      if (!preview && it.previewSrc && it.previewSrc !== url) keep.add(it.previewSrc)
       const img = itemEls.current[idx]?.querySelector('img')
-      if (img && img.getAttribute('src') !== it.src) {
+      if (img && img.getAttribute('src') !== url) {
         img.decoding = 'async'
-        img.src = it.src
+        img.src = url
       }
     }
     // 清掉滑出窗口的 DOM 兜底图，释放内存并中止无谓的排队下载
@@ -471,7 +482,7 @@ export default function FilmFooter({
     if (glw) glw.prune(keep)
   }, [])
 
-  // 回廊一抬起（lf-foot-engaged）立刻预热将要展示的那一屏；收起后重置，下次展开重新按需加载
+  // 回廊一抬起（lf-foot-engaged）立刻预热入场第一屏；收起后重置，下次展开重新按需加载
   useEffect(() => {
     const html = document.documentElement
     const sync = () => {
@@ -481,9 +492,8 @@ export default function FilmFooter({
       if (!engaged) return
       const count = countRef.current
       if (!count) return
-      // 大画廊展开后直接落在最后一张（见入场逻辑），小画廊从第一张开始滑到末张
-      const focus = count > 12 ? count - 1 : 0
-      warmAround(mod(focus, count))
+      // 入场动画从第一张开始滑向末张；先预热起点附近
+      warmAround(0)
     }
     sync()
     const mo = new MutationObserver(sync)
@@ -533,8 +543,8 @@ export default function FilmFooter({
     const active = mod(Math.round(s.pos), count)
     if (active !== s.active) {
       s.active = active
-      // 回廊尚未抬起 / 正在快速滚动动画中（会连续掠过大量未加载屏）：先不拉原图，落定后再加载
-      if (engagedRef.current && !s.anim) warmAround(active)
+      // 回廊尚未抬起 / 正在收起时不拉图；动画中按预览图窗口预热，落定后再换高清原图
+      if (engagedRef.current && !s.closing) warmAround(active, !!s.anim)
     }
     if (counterRef.current) {
       counterRef.current.textContent = `${pad2(active + 1)} / ${pad2(count)}`
@@ -568,8 +578,10 @@ export default function FilmFooter({
       }
       const dy = rel * H
       let gpu = false
+      // 滚动动效途中优先用已预热的预览纹理，落定后切回高清原图
+      const texUrl = s.anim ? (it.previewSrc || it.src) : it.src
       if (it.kind === 'still') {
-        const tx = glw.tex(it.src)
+        const tx = glw.tex(texUrl)
         if (tx && tx.ready) {
           // pan 取负：框在往下走时，画面在框里反而往上慢移（视差）
           // 框内视差与 DOM 兜底（-14% 位移 + 1.34 缩放）对齐：u_pan 乘缩放系数后等于 CSS 位移
@@ -578,7 +590,7 @@ export default function FilmFooter({
         }
       } else if (sheetRect) {
         // 海报格只有正中那张海报一个 quad，背景是 DOM 里的衬纸画框（不再铺满幅模糊底图）
-        const tx = glw.tex(it.src)
+        const tx = glw.tex(texUrl)
         if (tx && tx.ready) {
           quads.push({
             tex: tx,
@@ -631,11 +643,17 @@ export default function FilmFooter({
         if (t >= 1) {
           s.anim = null
           s.closing = false
-          // 动画期间没有预热素材：结束后强制下一帧 paint 触发一次附近素材加载
+          s.warmLast = 0
+          // 动画期间拉的是预览图：结束后强制下一帧 paint 触发一次高清原图加载
           s.active = -1
           s.domPos = NaN
           const done = a.onDone
           if (done) done()
+        } else if (engagedRef.current && !s.closing && ts - s.warmLast >= 90) {
+          // 动画跨过多屏时按当前位置持续滚动预热预览图，避免沿途黑帧
+          s.warmLast = ts
+          const count = countRef.current
+          if (count) warmAround(mod(Math.round(s.pos), count), true)
         }
       } else {
         const alpha = 1 - Math.exp(-dt / s.tau)
@@ -675,7 +693,7 @@ export default function FilmFooter({
       s.raf = requestAnimationFrame(step)
     }
     s.raf = requestAnimationFrame(step)
-  }, [paint, drawGL])
+  }, [paint, drawGL, warmAround])
 
   // WebGL 预热与几何测量：详情页挂载后的空闲期就建好上下文、编译 shader 并量好画框，
   // 再分批把前 10 张纹理抓取解码上传到 GPU（错峰小批量，不跟详情页首屏抢带宽）。
@@ -749,10 +767,7 @@ export default function FilmFooter({
       if (!reduced && !glRef.current) glRef.current = createRollGL(canvas)
       measure()
       drawGL(performance.now())
-      if (engagedRef.current) {
-        const count = countRef.current
-        if (count) warmAround(mod(count > 12 ? count - 1 : 0, count))
-      }
+      if (engagedRef.current && countRef.current) warmAround(0, !!stateRef.current.anim)
     }, 450)
 
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
@@ -807,23 +822,18 @@ export default function FilmFooter({
     s.parGain = 1
     s.domGain = NaN
     s.glLast = 0
+    s.warmLast = 0
     s.closing = false
     s.anim = null
     // 入场动画：展开后先快速滑到最下面一张，再交给用户自由浏览（减弱动效时直接停在第一屏）
+    // 大画廊沿途用 w1280 预览纹理滚动、落定后再换高清原图，因此和画廊一样保留完整滚动动效
     const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     const count = itemsRef.current.length
     if (count > 1 && !reduced) {
-      if (count <= 12) {
-        // 小画廊：全量预热过素材，缓慢滑完全程（每张约 75ms，上限 4.2s），五次平滑缓动
-        const dur = clamp(1000 + (count - 1) * 75, 1000, 4200)
-        s.anim = { from: 0, to: count - 1, t0: 0, dur, ease: 'smoother' }
-        s.target = count - 1
-      } else {
-        // 全量素材（几十到上百张高清原图）不可能在几秒内全部加载：
-        // 不再滚过全程让一屏屏原图黑闪，直接落到最后一张，之后由用户自由滑动按需加载
-        s.pos = count - 1
-        s.target = count - 1
-      }
+      // 每张约 75ms，上限 4.2s，五次平滑缓动
+      const dur = clamp(1000 + (count - 1) * 75, 1000, 4200)
+      s.anim = { from: 0, to: count - 1, t0: 0, dur, ease: 'smoother' }
+      s.target = count - 1
     }
     paint()
     kick()
@@ -1012,20 +1022,28 @@ export default function FilmFooter({
     const s = stateRef.current
     if (s.closing) return
     const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-    // 大画廊（>12 张）不做滚回第一张的长动画：中途未加载的屏会黑闪，直接交给收起动画
-    if (reduced || !openRef.current || s.pos <= 0.001 || itemsRef.current.length > 12) {
+    if (reduced || !openRef.current || s.pos <= 0.001) {
       onClose?.()
       return
     }
     clearTimeout(s.snapTimer)
     s.drag = null
     s.closing = true
-    // 返回：按当前屏距缓慢滚回第一张（每张约 72ms，上限 3.4s），滚完再收起长廊
+    s.warmLast = 0
+    // 返回：按当前屏距缓慢滚回第一张（每张约 72ms，上限 3.4s），沿途用预览纹理，滚完再收起长廊
     const dur = clamp(700 + Math.abs(s.pos) * 72, 700, 3400)
     s.anim = { from: s.pos, to: 0, t0: 0, dur, ease: 'smoother', onDone: () => onClose?.() }
     s.target = 0
     kick()
+    return true
   }, [kick, onClose])
+
+  // 让 Esc 也能触发「滚回第一张」再收起，而不是直接收起
+  useEffect(() => {
+    if (!rollbackRef) return undefined
+    rollbackRef.current = requestClose
+    return () => { rollbackRef.current = null }
+  }, [rollbackRef, requestClose])
 
   if (!movie) return null
 

@@ -1,16 +1,46 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 
 // 顶部下拉揭示（Pull-to-Reveal），手感为阻尼平滑的滚动驱动连续跟随：
-// 滚轮离散增量只累加到 targetRef，实际位移由 rAF 按帧率无关指数阻尼单调逼近 target ——
+// 滚轮离散增量只累加到 targetRef，实际位移由 rAF 按帧率无关指数阻尼单调逼近 target——
 // 消除滚轮断点，无过冲、无吸附、无回弹，停在哪就稳在哪。
-// 全程只写一个整数像素的 CSS 变量 --lf-pull（整数避免边缘/视频角亚像素闪烁），
-// 不触发 React 重渲染，也不干预首页滚动字与视频的自身动画。
+// 性能：直接把 translate3d 写到 .lf-pull-layer 的内联样式上（与 useFootReveal 同一套优化），
+// 不再每帧改 <html> 的 --lf-pull 自定义属性——那会让整棵 DOM 树（1 万+ 节点）每帧重算样式。
+// 手势期间给 html 挂 lf-pulling：提升为独立合成层、临时去掉 backdrop-filter、暂停背景动画。
 const PULL_SCALE = 1
 const TAU_WHEEL = 95
 const TAU_TOUCH = 45
 const RESET_DURATION = 300
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+
+// 下拉页眉是否已露出：用模块级外部 store 暴露，只让 PullDownHeader 订阅重渲染，
+// 避免整页（App 里上万个节点）因为一个布尔翻转就全量 reconcile。
+let revealedSnapshot = false
+const revealedListeners = new Set()
+export function subscribePullRevealed(fn) {
+  revealedListeners.add(fn)
+  return () => revealedListeners.delete(fn)
+}
+export function getPullRevealed() {
+  return revealedSnapshot
+}
+function publishRevealed(v) {
+  if (v === revealedSnapshot) return
+  revealedSnapshot = v
+  for (const fn of revealedListeners) fn()
+}
+export function usePullRevealed() {
+  return useSyncExternalStore(subscribePullRevealed, getPullRevealed, () => false)
+}
+
+// 当前下拉位移（px），供 useFootReveal 展开时并入起点，避免用根元素 CSS 变量传值
+let pullOffset = 0
+export function getPullOffset() {
+  return pullOffset
+}
+export function resetPullOffset() {
+  pullOffset = 0
+}
 
 // 按设备物理像素对齐位移：低分辨率 + Windows 125%/150% 缩放下 DPR 为小数，
 // 只取整 CSS 像素仍会落在半个物理像素上，导致前景层顶边与视频角逐帧闪烁。
@@ -25,17 +55,11 @@ function maxPullForViewport() {
   return clamp(window.innerHeight * 0.46, 260, 480)
 }
 
-function isScrollPane(el) {
-  if (!el || el.closest('[aria-hidden="true"]') || !el.getClientRects().length) return false
-  if (el.scrollHeight - el.clientHeight <= 4) return false
-  const oy = window.getComputedStyle(el).overflowY
-  return oy === 'auto' || oy === 'scroll'
-}
-
 function atPageTop() {
   if (window.scrollY > 1) return false
+  // 只读 scrollTop，不做 getComputedStyle / getClientRects：滚轮事件里避免强制同步样式与布局
   for (const el of document.querySelectorAll('.lf-scroll-y')) {
-    if (!isScrollPane(el)) continue
+    if (el.closest('[aria-hidden="true"]')) continue
     if (el.scrollTop > 1) return false
   }
   return true
@@ -48,7 +72,6 @@ function footEngaged() {
 }
 
 export function usePullReveal(enabled = true, resetKey = '') {
-  const [revealed, setRevealed] = useState(false)
   const targetRef = useRef(0)
   const currentRef = useRef(0)
   const revealedRef = useRef(false)
@@ -61,6 +84,22 @@ export function usePullReveal(enabled = true, resetKey = '') {
   const startY = useRef(null)
   const startX = useRef(null)
   const pullingRef = useRef(false)
+  const layerRef = useRef(null)
+
+  // 只改 .lf-pull-layer 自己的 transform：不触发整页样式重算，也不产生布局
+  const writeLayer = useCallback((cur) => {
+    const html = document.documentElement
+    // 底部回廊接管期间位移由 useFootReveal 负责，这里不能覆盖它写的内联 transform
+    if (html.classList.contains('lf-foot-lifting') || html.classList.contains('lf-foot-engaged')) return
+    let layer = layerRef.current
+    if (!layer || !layer.isConnected) {
+      layer = document.querySelector('.lf-pull-layer')
+      layerRef.current = layer
+    }
+    if (!layer) return
+    if (cur > 0.01) layer.style.transform = `translate3d(0, ${toDevicePx(cur)}px, 0)`
+    else if (layer.style.transform) layer.style.transform = ''
+  }, [])
 
   const tick = useCallback((ts) => {
     const dt = lastTsRef.current ? Math.min(ts - lastTsRef.current, 50) : 16.7
@@ -71,15 +110,16 @@ export function usePullReveal(enabled = true, resetKey = '') {
     cur += (target - cur) * alpha
     if (Math.abs(target - cur) < 0.5) cur = target
     currentRef.current = cur
-    document.documentElement.style.setProperty('--lf-pull', `${toDevicePx(cur)}px`)
+    pullOffset = cur
+    writeLayer(cur)
 
     const isOpen = cur > 2
     if (isOpen !== revealedRef.current) {
       revealedRef.current = isOpen
-      setRevealed(isOpen)
+      publishRevealed(isOpen)
     }
-    // 前景层正在位移（下拉揭示手势中）：给 html 挂 lf-pulling，CSS 借此暂停 Hero 背景的
-    // Ken Burns 缩放，避免合成线程上的缩放动画与页面位移/暗调遮罩错帧闪烁
+    // 前景层正在位移（下拉揭示手势中）：给 html 挂 lf-pulling，CSS 借此把前景层提升为合成层、
+    // 临时去掉 backdrop-filter，并暂停 Hero 背景的 Ken Burns 缩放，整段位移只在合成器上完成
     const pulling = cur > 0.5
     if (pulling !== pullingRef.current) {
       pullingRef.current = pulling
@@ -92,7 +132,7 @@ export function usePullReveal(enabled = true, resetKey = '') {
       rafRef.current = 0
       lastTsRef.current = 0
     }
-  }, [])
+  }, [writeLayer])
 
   const setTarget = useCallback((v, tau) => {
     const html = document.documentElement
@@ -113,12 +153,14 @@ export function usePullReveal(enabled = true, resetKey = '') {
     if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0; lastTsRef.current = 0 }
     targetRef.current = 0
     currentRef.current = 0
+    pullOffset = 0
     revealedRef.current = false
-    setRevealed(false)
+    publishRevealed(false)
     pullingRef.current = false
     html.classList.remove('lf-pulling')
     html.classList.add('lf-pull-resetting')
-    html.style.setProperty('--lf-pull', '0px')
+    // 移除内联位移，交给 .lf-pull-resetting 的 transition 平滑归零
+    if (layerRef.current && layerRef.current.isConnected) layerRef.current.style.transform = ''
     clearTimeout(resetTimer.current)
     resetTimer.current = setTimeout(() => html.classList.remove('lf-pull-resetting'), RESET_DURATION + 40)
   }, [])
@@ -130,12 +172,13 @@ export function usePullReveal(enabled = true, resetKey = '') {
       targetRef.current = clamp(targetRef.current, 0, h)
       currentRef.current = clamp(currentRef.current, 0, h)
       document.documentElement.style.setProperty('--lf-pull-h', `${h}px`)
-      document.documentElement.style.setProperty('--lf-pull', `${toDevicePx(currentRef.current)}px`)
+      pullOffset = currentRef.current
+      writeLayer(currentRef.current)
     }
     onResize()
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [])
+  }, [writeLayer])
 
   useEffect(() => { collapse() }, [resetKey, collapse])
 
@@ -210,5 +253,5 @@ export function usePullReveal(enabled = true, resetKey = '') {
     }
   }, [enabled, setTarget, collapse])
 
-  return { revealed, collapse }
+  return { collapse }
 }

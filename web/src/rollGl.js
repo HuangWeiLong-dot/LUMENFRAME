@@ -3,6 +3,8 @@
 //   画框内纵向视差（画面在框里慢移）→ 桶形畸变（bulge）→ 速度纵向拖影（7 抽头）
 //   → 降饱和 / 提对比 / 暗角 → 逐帧随机颗粒（随 sin(time) 呼吸）。
 
+import { acquireSlot } from './imageQueue'
+
 const VERT = `
 attribute vec2 a_pos;
 uniform vec4 u_rect;
@@ -303,6 +305,9 @@ export function createRollGL(canvas) {
     e = { tex: null, w: 1, h: 1, ready: false, fail: false }
     cache.set(src, e)
     const run = async () => {
+      // 和页面图片共用 8 槽限流：回滚动效一次预热几十张预览图时，不能把图片代理打满
+      const release = await acquireSlot()
+      if (dead || cache.get(src) !== e) { release(); return }
       try {
         const res = await fetch(src)
         if (!res.ok) throw new Error(`image ${res.status}`)
@@ -374,6 +379,8 @@ export function createRollGL(canvas) {
           console.warn('[rollGl] texture failed', src, err && err.message)
         }
         e.fail = true
+      } finally {
+        release()
       }
     }
     run()

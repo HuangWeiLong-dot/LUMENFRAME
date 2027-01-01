@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WORD_MASK_STYLE } from '../wordmark'
+import { usePullRevealed } from '../usePullReveal'
 
 // 顶部隐藏延伸层（Pull-to-Reveal）：位于整页背后 / 上方，平时被前景页完全遮住。
 // 滚到顶后继续向上滚，前景层按阻尼连续跟随下移，把这一层缓缓揭出来；
@@ -7,15 +8,25 @@ import { WORD_MASK_STYLE } from '../wordmark'
 const CYCLE_MS = 5600
 const MAX_SLIDES = 4
 
-export default function PullDownHeader({ posters = [], title = '', year = '', onHome, revealed = false, collapse }) {
+export default function PullDownHeader({ posters = [], title = '', year = '', onHome, collapse }) {
+  // 只让这个小页眉订阅露出状态：下拉越过阈值时不会连带整页（App）重渲染
+  const revealed = usePullRevealed()
   const [active, setActive] = useState(0)
   const slides = useMemo(() => posters.slice(0, MAX_SLIDES), [posters])
   // 字标的第一张填充图落画后再撤掉纸白底色：遮罩 + 底色叠着时，页面下拉位移会让
   // 两者栅格化错开半像素，字的上下边缘会闪出两道纸白细线。图没加载出来前仍用底色兜底。
   const [artReady, setArtReady] = useState(false)
+  // 其余几张轮播图等下拉手势停稳一小会儿后再挂 src：避免手势进行中同时解码几张大图造成一次卡顿
+  const [warmSlides, setWarmSlides] = useState(false)
   const firstImgRef = useRef(null)
 
   useEffect(() => { setActive(0); setArtReady(false) }, [title, year, slides[0]])
+  useEffect(() => {
+    if (!revealed) { setWarmSlides(false); return undefined }
+    if (warmSlides) return undefined
+    const timer = setTimeout(() => setWarmSlides(true), 900)
+    return () => clearTimeout(timer)
+  }, [revealed, warmSlides])
   // 图片若命中缓存，挂载时 onLoad 不会再触发，这里补查一次 complete
   useEffect(() => {
     const img = firstImgRef.current
@@ -53,7 +64,7 @@ export default function PullDownHeader({ posters = [], title = '', year = '', on
               <img
                 key={src}
                 ref={i === 0 ? firstImgRef : undefined}
-                src={revealed || i === 0 ? src : undefined}
+                src={i === 0 || warmSlides ? src : undefined}
                 alt=""
                 aria-hidden="true"
                 decoding="async"

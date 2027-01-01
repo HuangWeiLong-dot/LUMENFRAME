@@ -22,6 +22,13 @@ export default {
   'common.explore': '探索',
   'common.onCard': '已用于卡片',
   'common.download': '下载',
+  // ---- 影片预载页 ----
+  'loading.detail': '正在获取影片资料',
+  'loading.assets': '正在准备剧照与海报',
+  'loading.images': '正在预热回廊画面',
+  'loading.ready': '即将放映',
+  'loading.error': '影片资料准备失败',
+  'loading.retry': '重试',
 
   // ---- Header ----
   'header.discover': '发现',

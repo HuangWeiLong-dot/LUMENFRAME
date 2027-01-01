@@ -58,8 +58,9 @@ function buildCurtain({ intro = false, fromSrc = '', toSrc = '', title = '', yea
   const word = make('div', 'lf-curtain-word')
   Object.assign(word.style, WORD_MASK_STYLE)
 
+  let from = null
   if (fromSrc) {
-    const from = makeFill()
+    from = makeFill()
     from.src = fromSrc
     from.classList.add('lf-curtain-fill--from', 'is-on')
     // 起始填充图落画即撤掉纸白底色（遮罩 + 底色叠着时，位移动画会让边缘栅格化错开闪白线）
@@ -74,6 +75,20 @@ function buildCurtain({ intro = false, fromSrc = '', toSrc = '', title = '', yea
   if (toSrc) to.src = toSrc
   word.appendChild(to)
 
+  // 预载进度的「亮面」：外层按进度从左到右裁开，里面两张图轮换做交叉淡换
+  const shotWrap = make('div', 'lf-curtain-shots')
+  const shotA = makeFill()
+  shotA.classList.add('lf-curtain-shot')
+  const shotB = makeFill()
+  shotB.classList.add('lf-curtain-shot')
+  shotWrap.appendChild(shotA)
+  shotWrap.appendChild(shotB)
+  word.appendChild(shotWrap)
+
+  // 预载等待时的流光（只在 loading 态显示，扫过字内已填亮的照片，不让进度到 100% 后画面停死）
+  const sheen = make('div', 'lf-curtain-sheen')
+  word.appendChild(sheen)
+
   wrap.appendChild(word)
   let caption = null
   const label = [title, year].filter(Boolean).join(' · ')
@@ -82,7 +97,7 @@ function buildCurtain({ intro = false, fromSrc = '', toSrc = '', title = '', yea
     wrap.appendChild(caption)
   }
   root.appendChild(wrap)
-  return { root, wrap, word, to, caption }
+  return { root, wrap, word, from, to, shotWrap, shots: [shotA, shotB], caption }
 }
 
 // ---- 页面层（.lf-pull-layer）的 cover / sink 控制 ----
@@ -385,10 +400,13 @@ let activeTitle = null
 
 // 换片幕布：当前页整体下沉 + 字标滑向正中（同一帧开始）→ 字内画面换成目标影片 →
 // 幕布后换页 → 新页面自下方升上来覆盖幕布，字标被向上推走并淡出。全程字标大小不变。
-export function playTitleCurtain({ fromSrc = '', toSrc = '', title = '', year = '', onSwap } = {}) {
+// hold：字标滑到正中后不立刻换页，而是留在正中当「预载进度条」—— 字内画面先压暗成字影，
+//   已拉回来的剧照由 setProgress(pct, src) 从左到右把字填亮、并随新图到达交叉淡换；
+//   外部在预载完成（或失败）后调 finish()，才换页并让新页面升上来盖住幕布。
+export function playTitleCurtain({ fromSrc = '', toSrc = '', title = '', year = '', onSwap, hold = false } = {}) {
   if (typeof document === 'undefined' || prefersReducedMotion()) {
     onSwap?.()
-    return { cancel() {} }
+    return { cancel() {}, setProgress() {}, finish() {} }
   }
 
   if (activeTitle) activeTitle.cancel()
@@ -443,11 +461,13 @@ export function playTitleCurtain({ fromSrc = '', toSrc = '', title = '', year = 
   let toLoaded = false
   let swapGate = false
   let toOn = false
+  let loadingMode = false
   const tryReveal = () => {
     if (toOn || cancelled || swapped || !toLoaded || !swapGate) return
     toOn = true
     // 目标填充图已就绪：撤掉纸白底色，避免位移动画里遮罩与底色错开闪白边
-    c.word.style.background = 'none'
+    // （已进入预载态时底色要留作字影的淡纸色，不能清掉）
+    if (!loadingMode) c.word.style.background = 'none'
     requestAnimationFrame(() => { if (!cancelled) c.to.classList.add('is-on') })
   }
   if (toSrc) {
@@ -455,12 +475,80 @@ export function playTitleCurtain({ fromSrc = '', toSrc = '', title = '', year = 
     if (c.to.complete && c.to.naturalWidth > 0) toLoaded = true
   }
 
+  // ---- 预载进度（hold 模式）：字标停在正中当进度条 ----
+  // 亮面 = 外层按进度从左到右裁开的两张图（轮换交叉淡换，新图垫上层淡入盖住旧图）
+  let latestPct = 0
+  let latestShot = ''
+  let shotSrc = ''
+  let shotFront = -1
+  const shotHideTimers = [0, 0]
+
+  const setClip = (pct, instant) => {
+    const p = Math.max(0, Math.min(100, pct))
+    if (instant) c.shotWrap.style.transition = 'none'
+    const clip = `inset(0 ${(100 - p).toFixed(2)}% 0 0)`
+    c.shotWrap.style.clipPath = clip
+    c.shotWrap.style.webkitClipPath = clip
+    if (instant) {
+      void c.shotWrap.offsetWidth
+      c.shotWrap.style.transition = ''
+    }
+  }
+  const showShot = (src, instant) => {
+    if (!src || src === shotSrc) return
+    shotSrc = src
+    const prevIdx = shotFront
+    const nextIdx = prevIdx === 0 ? 1 : 0
+    const next = c.shots[nextIdx]
+    next.src = src
+    next.style.zIndex = '2'
+    clearTimeout(shotHideTimers[nextIdx])
+    if (prevIdx >= 0) {
+      const prev = c.shots[prevIdx]
+      prev.style.zIndex = '1'
+      clearTimeout(shotHideTimers[prevIdx])
+      shotHideTimers[prevIdx] = later(() => { prev.style.opacity = '0' }, instant ? 0 : 660)
+    }
+    if (instant) {
+      next.style.transition = 'none'
+      next.style.opacity = '1'
+      void next.offsetWidth
+      next.style.transition = ''
+    } else {
+      requestAnimationFrame(() => { next.style.opacity = '1' })
+    }
+    shotFront = nextIdx
+  }
+  const applyProgress = (pct, shot, instant) => {
+    if (Number.isFinite(pct)) latestPct = pct
+    if (shot) latestShot = shot
+    if (!loadingMode || cancelled || swapped) return
+    setClip(latestPct, instant)
+    showShot(latestShot || toSrc, instant)
+  }
+
+  // 字标滑到正中：不换页，转为进度条 ——
+  // 旧页面画面与目标剧照都压暗成字影（16%），亮面从 0 起被已拉回的剧照一张张填满
+  const enterLoading = () => {
+    if (loadingMode || cancelled || swapped) return
+    loadingMode = true
+    c.root.classList.add('lf-curtain--loading')
+    if (c.from) {
+      c.from.style.transition = 'none'
+      c.from.style.opacity = '0.16'
+    }
+    c.to.style.opacity = '0.16'
+    c.word.style.background = 'rgba(242, 238, 228, 0.10)'
+    applyProgress(latestPct, latestShot, true)
+  }
+
   // 同一帧开始：页面从当前位移整体下沉，字标从页眉位滑向画面正中 —— 中间没有任何等待
   if (layer) layer.style.setProperty('--lf-sink-from', `${layerOffsetY()}px`)
   void c.root.offsetWidth // 固化起始位置（页眉位）作为过渡起点
   c.wrap.style.transform = 'translate3d(0, 0, 0)'
-  // 下沉动画（1000ms）与滑动几乎同时收尾：页面停在 100vh 的停留极短，字标到正中那一帧由 cover 接棒
-  setLayerAnim('lf-page-sink', GLIDE_MS)
+  // 下沉动画（1000ms）与滑动几乎同时收尾。hold 模式下页面要停在 100vh 等预载完成：
+  // 把「摘 class」的定时器拉长到 finish 那一刻由 cover 接棒，避免中途摘掉 class 页面弹回
+  setLayerAnim('lf-page-sink', hold ? 10 * 60 * 1000 : GLIDE_MS)
   requestAnimationFrame(() => { c.root.classList.remove('lf-curtain--from-header') })
 
   later(() => {
@@ -469,7 +557,7 @@ export function playTitleCurtain({ fromSrc = '', toSrc = '', title = '', year = 
     if (c.caption) c.caption.classList.add('is-on')
   }, SWAP_AT)
 
-  const finish = () => {
+  const doFinish = () => {
     if (swapped || cancelled) return
     swapped = true
     // 字标刚好滑到正中：幕布后同步换页（此刻页面停在画面下方 100vh 处，看不见）
@@ -480,13 +568,37 @@ export function playTitleCurtain({ fromSrc = '', toSrc = '', title = '', year = 
     html.classList.remove('lf-curtain-lock')
     later(cleanup, RISE_MS + 80)
   }
-  later(finish, GLIDE_MS)
+
+  let reachedCenter = false
+  let holdReleased = false
+  later(() => {
+    reachedCenter = true
+    if (hold && !holdReleased) enterLoading()
+    else doFinish()
+  }, GLIDE_MS)
 
   const api = {
+    // 预载进度：pct 驱动字内亮面从左到右填满，shot 是刚拉回（已在缓存）的新图
+    setProgress(pct, shot) {
+      if (cancelled || swapped) return
+      applyProgress(Number.isFinite(pct) ? pct : latestPct, shot || '', false)
+    },
+    // 预载完成 / 失败：结束进度显示。字标还没滑到正中时先记下，到正中那一帧立刻换页
+    finish() {
+      if (cancelled || swapped) return
+      holdReleased = true
+      if (!reachedCenter) return
+      doFinish()
+    },
     cancel() {
       cleanup()
     },
   }
   activeTitle = api
   return api
+}
+
+// 幕布预载途中被浏览器后退 / 新跳转打断时由外部收尾：撤掉锁屏幕布与页面下沉状态
+export function cancelTitleCurtain() {
+  activeTitle?.cancel()
 }

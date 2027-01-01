@@ -11,6 +11,8 @@ import Footer from './components/Footer'
 import Header from './components/Header'
 import PullDownHeader from './components/PullDownHeader'
 import FilmFooter from './components/FilmFooter'
+import TitleLoading from './components/TitleLoading'
+import { runTitlePreload } from './preloadTitle'
 import { usePullReveal } from './usePullReveal'
 import { useFootReveal } from './useFootReveal'
 import HomeHero from './components/HomeHero'
@@ -32,7 +34,7 @@ import {
 import NavLink from './components/NavLink'
 import { setDocTitle, setTabTitle } from './docTitle'
 import { runPosterTransition, setFlightOrigin, getFlightOrigin, setPendingSearchRestore, setPendingHomePoster, setPendingDetailScroll, prefersReducedMotion } from './posterFlight'
-import { playIntro, playTitleCurtain } from './introCurtain'
+import { playIntro, playTitleCurtain, cancelTitleCurtain } from './introCurtain'
 
 // 按需加载：这几个都只在特定路由/状态下才渲染，静态引入会把它们的代码塞进首屏主包。
 // 注意 PersonPage 不走 lazy：React.lazy 首次渲染一定会挂起（Suspense 占位），
@@ -211,6 +213,10 @@ export default function App() {
   const [personSearchLoading, setPersonSearchLoading] = useState(false)
   const [personSearchError, setPersonSearchError] = useState('')
   const [detailLoading, setDetailLoading] = useState(initialTitleRef.current != null)
+  // 独立预载页状态：非零进度 / 阶段 / 错误由 runTitlePreload 推进
+  const [preloadState, setPreloadState] = useState(null)
+  const [detailJustReady, setDetailJustReady] = useState(false)
+  const preloadedTvExtrasRef = useRef(null)
   const [specs, setSpecs] = useState(null)
   const [specsLoading, setSpecsLoading] = useState(false)
   const [ratings, setRatings] = useState(null)
@@ -416,6 +422,8 @@ export default function App() {
   // 清空当前标题的全部视图状态（回主页 / 前进后退到主页时复用）
   function resetMovieView() {
     setError('')
+    setPreloadState(null)
+    setDetailJustReady(false)
     setCardImage(null)
     setShareOpen(false)
     setDetailPoster(null)
@@ -430,15 +438,70 @@ export default function App() {
     setMovie(null)
   }
 
+  // 把预载结果写进页面状态并挂载详情页（「幕布字标进度条」与「深链预载页」两条入口共用）。
+  // 正常时一次性把详情、评分、规格、剧照墙等全部填好，详情页首帧就是完整的；
+  // error 时直接落到详情页错误态（幕布预载失败走这里）。
+  function commitPreloadedTitle(kind, id, seed, res, token) {
+    setCardImage(null)
+    setShareOpen(false)
+    setActiveBackdrop(null)
+    setActivePoster(null)
+    if (res.error) {
+      setError(res.error)
+      setMovie(null)
+      setView('movie')
+      setDetailLoading(false)
+      setPreloadState(null)
+      return
+    }
+    const data = res.data
+    setError('')
+    setMovie({
+      ...data,
+      // 详情接口不带 kind / backdrop_path：kind 必须保留（返回还原、剧集判定都靠它），
+      // 剧集补充物料里的 backdrop_path / tmdb_id / trailerId / creators 在这里一次合入
+      backdrop_path: data.backdrop_path || seed?.backdrop_path || null,
+      ...(res.tvExtras ? {
+        tmdb_id: data.tmdb_id || res.tvExtras.tmdb_id || null,
+        trailerId: data.trailerId || res.tvExtras.trailer?.videoId || null,
+        creators: res.tvExtras.creators || [],
+      } : {}),
+    })
+    setRatings(res.ratings)
+    setSpecs(res.specs)
+    setBackdrops(res.backdrops)
+    setPosters(res.posters)
+    setReviews(res.reviews)
+    setAwards(res.awards)
+    setDetailPoster(seed?.posterSrc || res.posterSrc)
+    if (res.tvExtras) preloadedTvExtrasRef.current = kind === 'tv' ? id : null
+    setView('movie')
+    setDetailLoading(false)
+    setPreloadState(null)
+    window.scrollTo(0, 0)
+    setDetailJustReady(true)
+    setTimeout(() => { if (token === reqTokenRef.current) setDetailJustReady(false) }, 450)
+    // 同步规范 URL（含正式片名 slug）；历史条目已在点击 / 预载开始时入栈，这里只做 replace
+    const canonical = titleUrl(kind, data.id, data.title)
+    if (window.location.pathname !== canonical) {
+      window.history.replaceState({ kind, id: data.id }, '', canonical)
+    }
+    // 慢速可选接口（如 ShotOnWhat 规格抓取）超时未归时，进详情页后继续后台补齐，不挡预载
+    if (!res.specs && kind === 'movie' && data.imdb_id) loadSpecs(data, token)
+    if (!res.ratings && kind === 'movie' && data.imdb_id) loadRatings(data, token)
+  }
+
   // history: 'push' 点击选片（新增历史条目）；'none' 前进后退/深链/首屏（URL 已就位）
   // seed: 从首页 / 搜索带过来的轻量影片对象（id / title / poster_path / backdrop_path / year / posterSrc），
-  //       先乐观渲染详情页舞台（海报 + 标题 + 剧照立刻在位，View Transitions 才能拍到目标快照），
-  //       其余字段等接口返回后再补齐。
-  async function openTitle(kind, id, { history = 'push', scroll = true, seed = null } = {}) {
+  //       预载页首帧就能显示海报与片名，不必等接口返回
+  // preload: true（默认）先进入预载页把详情数据 + 首屏大图全部拉齐再进详情页；
+  //          false 仅用于语言切换这类原地刷新，直接沿用详情页骨架
+  async function openTitle(kind, id, { history = 'push', scroll = true, seed = null, preload = true } = {}) {
     // 新请求使所有在途旧请求失效，杜绝快速切换时旧数据串到新页面
     const token = ++reqTokenRef.current
     setView('movie')
     setDetailLoading(true)
+    setDetailJustReady(false)
     setError('')
     setCardImage(null)
     setShareOpen(false)
@@ -452,10 +515,64 @@ export default function App() {
     setAwards([])
     setDetailPoster(seed?.posterSrc || null)
     if (seed) {
-      // 首帧就用种子数据把舞台撑起来（同步执行，供 View Transitions 捕获新页面快照）
       setMovie({ ...seed, kind, id })
       window.scrollTo(0, 0)
+    } else if (preload) {
+      setMovie(null)
     }
+
+    // 同步规范 URL（含正式片名 slug）；popstate/深链只在 slug 缺失或不符时 replace
+    let pushed = false
+    const syncUrl = (data) => {
+      const canonical = titleUrl(kind, data.id, data.title)
+      if (history === 'push' && !pushed) {
+        window.history.pushState({ kind, id: data.id }, '', canonical)
+        pushed = true
+        canBackRef.current = true
+      } else if (window.location.pathname !== canonical) {
+        window.history.replaceState({ kind, id: data.id }, '', canonical)
+      }
+    }
+
+    if (preload) {
+      // 点击瞬间就入栈，预载途中按浏览器后退也能立刻回到上一页；拿到正式片名后再 replace 规范 URL
+      syncUrl({ id, title: seed?.title || seed?.name || '' })
+      if (scroll) window.scrollTo(0, 0)
+      setPreloadState({
+        kind, id, seed, history, scroll, pct: 0, stage: 'detail', error: '',
+        title: seed?.title || seed?.name || '',
+        year: seed?.year || '',
+        posterSrc: seed?.posterSrc || null,
+        backdropSrc: seed?.backdrop_path && !/^https?:\/\//i.test(seed.backdrop_path)
+          ? posterUrl(seed.backdrop_path, 'w1280')
+          : null,
+        shots: [],
+      })
+      const res = await runTitlePreload({
+        kind,
+        id,
+        seed,
+        onProgress: ({ pct, stage, shot }) => {
+          if (token !== reqTokenRef.current) return
+          setPreloadState((prev) => {
+            if (!prev || prev.kind !== kind || prev.id !== id) return prev
+            const next = { ...prev, pct, stage }
+            // 每拉回一张新图就追加进 shots：字标进度条的亮面随之换到这张新图
+            if (shot && !prev.shots.includes(shot)) next.shots = [...prev.shots, shot].slice(-8)
+            return next
+          })
+        },
+      })
+      if (token !== reqTokenRef.current) return
+      if (res.error) {
+        setError(res.error)
+        setPreloadState((prev) => (prev ? { ...prev, error: res.error } : prev))
+        return
+      }
+      commitPreloadedTitle(kind, id, seed, res, token)
+      return
+    }
+
     try {
       const endpoint = kind === 'tv' ? `/api/tv/${id}` : `/api/movie/${id}`
       // 电影与剧集都是可本地化接口：剧集的载荷本体来自 TVmaze（英文），
@@ -466,19 +583,10 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || `Failed to load ${kind === 'tv' ? 'show' : 'movie'}`)
       setMovie((prev) => ({
         ...data,
-        // 详情接口不带 kind / backdrop_path：kind 必须保留（返回还原、剧集判定都靠它），
-        // 背景剧照沿用种子（首页 / 搜索项）或上一帧剧照，保证舞台背景剧照不消失
         kind,
         backdrop_path: data.backdrop_path || seed?.backdrop_path || prev?.backdrop_path || null,
       }))
-      // 同步规范 URL（含正式片名 slug）；popstate/深链只在 slug 缺失或不符时 replace
-      const canonical = titleUrl(kind, data.id, data.title)
-      if (history === 'push') {
-        window.history.pushState({ kind, id: data.id }, '', canonical)
-        canBackRef.current = true
-      } else if (window.location.pathname !== canonical) {
-        window.history.replaceState({ kind, id: data.id }, '', canonical)
-      }
+      syncUrl(data)
       if (scroll && !seed) window.scrollTo({ top: 0, behavior: 'smooth' })
       loadRatings(data, token)
       if (kind === 'movie') {
@@ -510,10 +618,51 @@ export default function App() {
     return el?.currentSrc || el?.src || null
   }
 
+  // 点击影片：页眉那块镂空字标幕布一路滑到正中后不立刻换页，而是留在正中当预载进度条 ——
+  // 点击瞬间就开始预载，字标里的画面先压暗成字影，已拉回的剧照随着进度从左到右把字填亮，
+  // 每拉到一张新图亮面就交叉淡换到那张新图。预载全部就位后字标才让位：幕后换页，
+  // 新页面自下方升上来盖住幕布。全程只有这一块页眉字标，不再出现单独的加载页。
+  function openTitleWithCurtain(kind, id, seed, { fromSrc = '', toSrc = '', title = '', year = '' } = {}, extra = {}) {
+    const token = ++reqTokenRef.current
+    // 点击瞬间就入栈：预载途中按浏览器后退也能立刻回到上一页；拿到正式片名后再 replace 到规范 URL
+    window.history.pushState({ kind, id }, '', titleUrl(kind, id, seed?.title || seed?.name || ''))
+    canBackRef.current = true
+    let result = null
+    const curtain = playTitleCurtain({
+      fromSrc,
+      toSrc,
+      title,
+      year,
+      hold: true,
+      onSwap: () => {
+        if (token !== reqTokenRef.current || !result) return
+        flushSync(() => commitPreloadedTitle(kind, id, seed, result, token))
+      },
+    })
+    runTitlePreload({
+      kind,
+      id,
+      seed,
+      onProgress: ({ pct, shot }) => {
+        if (token === reqTokenRef.current) curtain.setProgress(pct, shot)
+      },
+    }).then((res) => {
+      if (token !== reqTokenRef.current) {
+        // 预载途中已经跳到别的页面（浏览器后退等）：收掉仍停在正中的幕布
+        curtain.cancel()
+        return
+      }
+      result = res
+      curtain.finish()
+    })
+    extra.onDone?.()
+  }
+
   // 从首页海报堆 / 搜索下拉 / 相似推荐 / 人物页作品进入详情页。
   // 不再做海报共享元素飞行：整个换片由「页眉幕布」完成 ——
   // 当前页下拉露出隐藏页眉（镂空字标）→ 字标推到正中 → 字内画面换成目标影片 →
-  // 幕后换页 → 幕布上移，新页面从下方逐渐升上来。
+  // 字标就地充当预载进度条（照片逐渐填满字内）→ 预载就位后幕布后换页 →
+  // 幕布上移，新页面从下方逐渐升上来。
   // 来源信息仍存进 flightOrigin，供 Back 返回时还原搜索下拉 / 主页主推。
   function openTitleFromHome(item, extra = {}) {
     if (!item) return
@@ -527,24 +676,20 @@ export default function App() {
       restore: extra.restore || null,
       src: posterSrc,
     })
-    const run = () => {
+    if (prefersReducedMotion()) {
       window.scrollTo(0, 0)
       openTitle(kind, item.id, { seed })
       extra.onDone?.()
-    }
-    if (prefersReducedMotion()) {
-      run()
       return
     }
     const toSrc = (item.backdrop_path ? posterUrl(item.backdrop_path, 'w1280') : '')
       || posterFor(item, 'w780') || posterSrc || ''
-    playTitleCurtain({
+    openTitleWithCurtain(kind, item.id, seed, {
       fromSrc: curtainSourceImage() || '',
       toSrc,
       title: item.title || item.name || '',
       year: item.year || '',
-      onSwap: () => { flushSync(run) },
-    })
+    }, extra)
   }
 
   function openShow(id, opts) {
@@ -791,7 +936,7 @@ export default function App() {
     if (prevApiLangRef.current === apiLang) return
     prevApiLangRef.current = apiLang
     if (view === 'movie' && movie) {
-      openTitle(movie.kind === 'tv' ? 'tv' : 'movie', movie.id, { history: 'none', scroll: false })
+      openTitle(movie.kind === 'tv' ? 'tv' : 'movie', movie.id, { history: 'none', scroll: false, preload: false })
     }
     // 仅在语言变化时触发；openTitle 每次渲染都是新引用，不能进依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -837,6 +982,8 @@ export default function App() {
   // 浏览器前进 / 后退
   useEffect(() => {
     const onPop = () => {
+      // 若正处于“字标进度条”预载途中（幕布锁着屏幕），先把它收掉再按后退路由落地
+      cancelTitleCurtain()
       const titleRoute = parseTitleRoute()
       const personRoute = parsePersonRoute()
       const genreRoute = parseGenreRoute()
@@ -926,6 +1073,7 @@ export default function App() {
   // 进入剧集详情（含深链与前进后退）后叠加拉取 /extras，失败静默退回基础展示。
   useEffect(() => {
     if (view !== 'movie' || movie?.kind !== 'tv' || !movie.id) return
+    if (preloadedTvExtrasRef.current === movie.id) return
     const token = reqTokenRef.current
     const tvId = movie.id
     let alive = true
@@ -1004,14 +1152,15 @@ export default function App() {
   const pullYear = view === 'movie' ? (movie?.year || '') : (homeFeature?.year || '')
   // 顶部下拉揭示：页眉是背景延伸层，整页作为前景层盖在它上面；
   // 只有滚到顶后继续向上滚，前景层才整体下移把底下的页眉揭出来。
-  const pullEnabled = (isHome || view === 'movie') && !introActive
-  const { revealed: pullRevealed, collapse: collapsePull } =
+  const pullEnabled = (isHome || view === 'movie') && !introActive && !detailLoading
+  const { collapse: collapsePull } =
     usePullReveal(pullEnabled, `${view}:${movie?.id ?? ''}`)
   // 底部页脚揭示（Footer Reveal）：只挂在影片详情页；与顶部页眉下拉互为镜像。
   // 长廊一开始露出就收起下拉页眉（collapsePull），两个 reveal 互斥，不会同时位移。
-  const footEnabled = view === 'movie' && !!movie && !introActive
+  const footEnabled = view === 'movie' && !!movie && !introActive && !detailLoading
+  const footRollbackRef = useRef(null)
   const { close: closeFoot, expand: openFoot } =
-    useFootReveal(footEnabled, `${view}:${movie?.id ?? ''}`, collapsePull)
+    useFootReveal(footEnabled, `${view}:${movie?.id ?? ''}`, collapsePull, footRollbackRef)
 
   return (
     <div className={`relative flex min-h-screen flex-col bg-ink text-ink ${pullEnabled ? 'overflow-y-clip' : ''}`}>
@@ -1022,7 +1171,6 @@ export default function App() {
           title={pullTitle}
           year={pullYear}
           onHome={goHome}
-          revealed={pullRevealed}
           collapse={collapsePull}
         />
       )}
@@ -1038,6 +1186,7 @@ export default function App() {
           reviews={reviews}
           awards={awards}
           onClose={closeFoot}
+          rollbackRef={footRollbackRef}
         />
       )}
       {/* 长廊入口：底部居中的深色 35mm 胶片票根（与回廊右上角深色返回票根首尾呼应）。
@@ -1081,10 +1230,12 @@ export default function App() {
       {!isHome && view !== 'movie' && view !== 'person' && <PosterBackground />}
       {/* 首次访问（localStorage 里还没有语言选择）时弹出的语言偏好选择；中文搁置期关闭 */}
       {LANG_SWITCH_ENABLED && <LanguagePicker />}
-      <Header view={view} onHome={goHome} onDiscover={() => {
-        // 已在发现页时不重复入栈（重复 push 同一 URL 会堆历史条目）
-        if (view !== 'discover') openDiscover('tv')
-      }} />
+      {!detailLoading && (
+        <Header view={view} onHome={goHome} onDiscover={() => {
+          // 已在发现页时不重复入栈（重复 push 同一 URL 会堆历史条目）
+          if (view !== 'discover') openDiscover('tv')
+        }} />
+      )}
 
       {/* TV 演员跳转 TMDB 时的查找提示：右下角 toast（上移避开语言切换按钮） */}
       {(personSearchLoading || personSearchError) && (
@@ -1097,9 +1248,25 @@ export default function App() {
         </div>
       )}
 
-      {view === 'movie' ? (
+      {view === 'movie' && detailLoading ? (
+        <TitleLoading
+          title={preloadState?.title || movie?.title || movie?.name || ''}
+          year={preloadState?.year || movie?.year || ''}
+          posterSrc={preloadState?.posterSrc || detailPoster || posterFor(movie, 'w780')}
+          backdropSrc={preloadState?.backdropSrc || (movie?.backdrop_path ? posterUrl(movie.backdrop_path, 'w1280') : null)}
+          shots={preloadState?.shots || []}
+          pct={preloadState?.pct || 0}
+          stage={preloadState?.stage || 'detail'}
+          error={preloadState?.error || ''}
+          onRetry={preloadState ? () => openTitle(preloadState.kind, preloadState.id, {
+            history: 'none', scroll: false, seed: preloadState.seed, preload: true,
+          }) : null}
+          onBack={goHome}
+        />
+      ) : view === 'movie' ? (
         <>
           <DetailStage
+            key={`${movie?.kind || 'movie'}:${movie?.id || ''}`}
             movie={movie}
             error={error}
             posterSrc={detailPoster || posterFor(movie, 'w342')}
@@ -1123,6 +1290,7 @@ export default function App() {
             onGenreByName={openGenreByName}
             onOpenTitle={openTitleFromHome}
             sheets={detailSheets}
+            className={detailJustReady ? 'lf-detail-enter' : ''}
           />
 
           {/* 灯箱必须 portal 到 body：祖先 .lf-pull-layer 带 transform，

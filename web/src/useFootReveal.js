@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { getPullOffset, resetPullOffset } from './usePullReveal'
 
 // 底部艺术长廊揭示（纯程序化开合，不再监听滚轮 / 拖拽手势）：
 // - 进入：只由底部常驻入口箭头点击调用 expand()；详情页照常滚到底也不会拉起回廊，
@@ -17,7 +18,7 @@ function viewportHeight() {
   return typeof window !== 'undefined' ? window.innerHeight : 800
 }
 
-export function useFootReveal(enabled = true, resetKey = '', onEngage) {
+export function useFootReveal(enabled = true, resetKey = '', onEngage, rollbackRef) {
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
   const onEngageRef = useRef(onEngage)
@@ -140,10 +141,9 @@ export function useFootReveal(enabled = true, resetKey = '', onEngage) {
     if (!enabledRef.current) return
     if (document.documentElement.classList.contains('lf-curtain-lock')) return
     if (openRef.current && currentRef.current >= targetRef.current - 1) return
-    // 若顶部下拉页眉正处于拉开状态，把当前 --lf-pull 偏移并进本次抬起动画的起点，
-    // 避免 collapsePull 瞬间归零 --lf-pull 造成前景页向上跳一下
-    const html = document.documentElement
-    const pullPx = parseFloat(html.style.getPropertyValue('--lf-pull')) || 0
+    // 若顶部下拉页眉正处于拉开状态，把当前下拉偏移并进本次抬起动画的起点，
+    // 避免 collapsePull 瞬间归零前景层位移造成页面向上跳一下
+    const pullPx = getPullOffset()
     pullBaseRef.current = pullPx
     const goal = measureOpenTarget()
     onEngageRef.current?.()
@@ -160,6 +160,7 @@ export function useFootReveal(enabled = true, resetKey = '', onEngage) {
     engagedRef.current = false
     liftingRef.current = false
     if (layerRef.current) layerRef.current.style.transform = ''
+    resetPullOffset()
     const html = document.documentElement
     html.style.setProperty('--lf-foot', '0px')
     html.classList.remove('lf-foot-engaged', 'lf-foot-open', 'lf-foot-lifting')
@@ -188,6 +189,8 @@ export function useFootReveal(enabled = true, resetKey = '', onEngage) {
       if (e.key !== 'Escape') return
       if (openRef.current || currentRef.current > 0.5) {
         e.stopPropagation()
+        // Esc 也先走轮盘的「滚回第一张」动画，动画结束才真正收起长廊
+        if (rollbackRef?.current?.()) return
         close()
       }
     }

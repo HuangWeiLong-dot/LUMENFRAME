@@ -423,15 +423,24 @@ html::-webkit-scrollbar {
 }
 
 /* 顶部下拉揭示（Pull-to-Reveal / 阻尼平滑连续跟随）：
-   手势全程无 transition，只改一个整数像素的 --lf-pull 变量，不触发 React 重渲染；
-   不给前景层挂 will-change，也不暂停首页滚动字/视频 —— 两套动效各跑各的。 */
+   手势位移直接写 .lf-pull-layer 的内联 transform（与底部回廊同一套优化），不碰 <html> 自定义属性，
+   避免每帧让整棵 DOM 树（详情页上万节点）重算样式；手势期间 html.lf-pulling 负责把前景层
+   提升为独立合成层、临时关掉 backdrop-filter、暂停背景缩放/跑马灯，整段位移只在合成器上完成。 */
 .lf-pull-layer {
-  /* --lf-pull：顶部下拉揭示（向下为正）；--lf-foot：底部页脚揭示（页面向上抬起） */
-  transform: translate3d(0, calc(var(--lf-pull, 0px) - var(--lf-foot, 0px)), 0);
+  transform: translate3d(0, 0, 0);
   backface-visibility: hidden;
 }
 html.lf-pull-resetting .lf-pull-layer {
   transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+html.lf-pulling .lf-pull-layer {
+  will-change: transform;
+  transition: none !important;
+}
+html.lf-pulling .lf-pull-layer,
+html.lf-pulling .lf-pull-layer * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* 长廊入口（影片详情页）：底部居中的深色 35mm 胶片票根，与回廊右上角深色返回票根（.lf-roll-chip）成对。
@@ -1566,3 +1575,118 @@ html.lf-foot-engaged .lf-pull-header { visibility: hidden; }
 }
 .lf-rate-tvmaze-label { font-size: calc(12px * var(--lf-rate-scale)); }
 .lf-rate-tvmaze-value { font-size: calc(22px * var(--lf-rate-scale)); line-height: 1; }
+
+/* ---- 预载进度：用的就是页眉那块镂空字标（不再有单独的加载页） ----
+   换片幕布（.lf-curtain--loading）与深链预载页（.lf-load-word）共用一套「字内填照片」语法：
+   压暗的影片画面当字影垫底，真实剧照按预载进度从左到右把字标填满（clip-path）；
+   每拉回一张新图就把亮面交叉淡换到那张新图，进度条本身就是这块页眉字标。 */
+.lf-curtain-shots {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  transition: clip-path 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  -webkit-clip-path: inset(0 100% 0 0);
+  clip-path: inset(0 100% 0 0);
+  will-change: clip-path;
+}
+.lf-curtain-shot {
+  opacity: 0;
+  transition: opacity 620ms ease;
+}
+/* 预载等待时的流光：只在幕布进入 loading 态后出现，扫过字内已填亮的照片 */
+.lf-curtain-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(105deg, transparent 38%, rgba(242, 238, 228, 0.24) 50%, transparent 62%);
+  background-size: 240% 100%;
+  background-position: 130% 0;
+  transition: opacity 420ms ease;
+}
+.lf-curtain--loading .lf-curtain-sheen {
+  opacity: 1;
+  animation: lf-curtain-sheen-sweep 2600ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes lf-curtain-sheen-sweep {
+  from { background-position: 130% 0; }
+  to { background-position: -30% 0; }
+}
+
+/* 深链 / 剧集 / 前进后退这些没有幕布的入口：整屏黑场正中同一块字标 */
+.lf-load-word {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  background: rgba(242, 238, 228, 0.1);
+  animation: lf-load-in 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes lf-load-in {
+  from { opacity: 0; transform: translate3d(0, 14px, 0); }
+  to { opacity: 1; transform: none; }
+}
+.lf-load-ghost,
+.lf-load-shot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 40%;
+  pointer-events: none;
+}
+.lf-load-ghost { opacity: 0.16; }
+.lf-load-fill {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  transition: clip-path 480ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: clip-path;
+}
+.lf-load-shot {
+  opacity: 0;
+  transition: opacity 640ms ease;
+}
+.lf-load-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -2px;
+  background: rgba(242, 238, 228, 0.85);
+  box-shadow: 0 0 14px 2px rgba(242, 238, 228, 0.55);
+  transition: left 480ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.lf-preload-btn {
+  border: 1px solid rgba(242, 238, 228, 0.4);
+  border-radius: 2px;
+  padding: 8px 18px;
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--color-paper);
+  transition: background 180ms ease, border-color 180ms ease;
+}
+.lf-preload-btn:hover { background: rgba(242, 238, 228, 0.12); }
+.lf-preload-btn--ghost { border-color: rgba(242, 238, 228, 0.18); color: rgba(242, 238, 228, 0.65); }
+/* 预载完成切入详情页时柔和淡入，不让详情舞台硬切闪一下 */
+.lf-detail-enter {
+  animation: lf-detail-fade 420ms ease-out both;
+}
+@keyframes lf-detail-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lf-load-word,
+  .lf-load-fill,
+  .lf-load-edge,
+  .lf-load-shot,
+  .lf-curtain-shots,
+  .lf-curtain-shot,
+  .lf-curtain-sheen,
+  .lf-detail-enter { animation: none; transition: none; }
+  .lf-curtain--loading .lf-curtain-sheen { animation: none; opacity: 0; }
+}

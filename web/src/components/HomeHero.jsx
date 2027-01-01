@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ANTON_SOURCE, WORD_BASELINE, WORD_H, WORD_TOP, WORD_W } from '../wordmark'
 import { useTrending } from '../hooks/useTrending'
 import { useI18n } from '../i18n'
@@ -403,9 +403,16 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
 
       if (!glw || !geom || abs >= 5) continue
       const m = showcaseRef.current[i]
-      const src = i === centerRef.current ? centerPosterRef.current : (m ? posterFor(m, 'w500') : null)
-      if (!src) continue
-      const tx = glw.tex(src)
+      const baseSrc = m ? posterFor(m, 'w500') : null
+      const wantSrc = i === centerRef.current ? (centerPosterRef.current || baseSrc) : baseSrc
+      if (!wantSrc) continue
+      // 切到中心的那一瞬高清图/备选海报可能还没进纹理缓存：先退回已预热的 w500 侧边图，
+      // 绝不让这一帧没有 quad（否则 canvas 留空、DOM 兜底又被隐藏 → 海报闪一下）
+      let tx = glw.tex(wantSrc)
+      if ((!tx || !tx.ready) && baseSrc && baseSrc !== wantSrc) {
+        const fb = glw.tex(baseSrc)
+        if (fb && fb.ready) tx = fb
+      }
       if (tx && tx.ready) {
         const cx = geom.W / 2 + d * geom.stepPx
         const w = geom.cardW * scale
@@ -445,10 +452,11 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
     setNavTick((n) => n + 1)
   }, [])
 
-  const { stageRef } = useCoverflowMotion(total, center, renderCardsFrame, handleDragSettle)
+  const { stageRef, posRef } = useCoverflowMotion(total, center, renderCardsFrame, handleDragSettle)
 
-  // 舞台几何测量：只在挂载 / resize 时读一次 DOM 尺寸，帧循环里纯数学推算零布局读取
-  useEffect(() => {
+  // 舞台几何测量：在首帧绘制前量好尺寸并摆好卡片（layout effect，不会先闪一帧默认位置）；
+  // 帧循环里纯数学推算零布局读取
+  useLayoutEffect(() => {
     const stage = stageRef.current
     const canvas = glCanvasRef.current
     if (!stage || !canvas) return undefined
@@ -461,13 +469,14 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
       geomRef.current = { W, H, cardW, cardH, stepPx: cardW * TREND_STEP_RATIO }
       canvas.width = Math.round(W * dpr)
       canvas.height = Math.round(H * dpr)
+      renderCardsFrame(posRef.current, 0)
     }
     measure()
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
     ro?.observe(stage)
     window.addEventListener('resize', measure)
     return () => { ro?.disconnect(); window.removeEventListener('resize', measure) }
-  }, [total, stageRef])
+  }, [total, stageRef, posRef, renderCardsFrame])
 
   // WebGL 初始化与纹理预热（首屏稳定后建上下文，分批上传 20 张海报纹理）
   useEffect(() => {
@@ -507,10 +516,8 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
     posterList.forEach((s) => glw.tex(s))
   }, [posterList, total])
 
-  // 首次挂载 / 数量变化后立即摆好首帧位置
-  useEffect(() => {
-    renderCardsFrame(center, 0)
-  }, [center, total, renderCardsFrame])
+  // 切到中心时不再用 React 帧立即把卡片摆到终点（那会在动画起跑前闪一下目标位置）：
+  // 位置完全交给 useCoverflowMotion 的 rAF 缓动和 renderCardsFrame 逐帧写入
 
   // ---- 鼠标滚轮在堆叠区切换（无限循环） ----
   useEffect(() => {
@@ -644,6 +651,9 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
                 const abs = Math.abs(d)
                 const isCenter = abs === 0
                 const sidePoster = posterFor(m, 'w500')
+                // 中心卡优先展示当前海报（主海报 w780 / 轮换的备选海报），切到中心时只改 src、
+                // 不卸载重建 <img>：旧图会一直显示到新图解码完成，不会出现空白闪帧
+                const cardPoster = isCenter ? (poster || sidePoster) : sidePoster
                 return (
                   <button
                     key={m.id}
@@ -657,32 +667,16 @@ export default function HomeHero({ onOpenTitle, onOpenPerson, onCenterChange }) 
                     aria-current={isCenter ? 'true' : undefined}
                     tabIndex={isCenter ? -1 : 0}
                     className={`lf-trend-card ${isCenter ? 'cursor-default' : 'cursor-pointer'}`}
-                    style={{
-                      transform: `translate(-50%, -50%) translate3d(${(d * 300).toFixed(1)}px, 0, 0)`,
-                      opacity: abs > 5 ? 0 : 1,
-                    }}
                   >
-                    {isCenter ? (
-                      poster && (
-                        <img
-                          key={poster}
-                          src={poster}
-                          alt={m.title}
-                          draggable={false}
-                          data-lf-poster-source="hero"
-                          className={`${noPosterFade ? '' : 'hero-poster-in'} h-full w-full object-cover`}
-                        />
-                      )
-                    ) : (
-                      abs <= STACK_IMG_RANGE && sidePoster && (
-                        <img
-                          src={sidePoster}
-                          alt=""
-                          aria-hidden="true"
-                          draggable={false}
-                          className="h-full w-full object-cover"
-                        />
-                      )
+                    {abs <= STACK_IMG_RANGE && cardPoster && (
+                      <img
+                        src={cardPoster}
+                        alt={isCenter ? m.title : ''}
+                        aria-hidden={isCenter ? undefined : 'true'}
+                        draggable={false}
+                        data-lf-poster-source={isCenter ? 'hero' : undefined}
+                        className={`${isCenter && !noPosterFade ? 'hero-poster-in' : ''} h-full w-full object-cover`}
+                      />
                     )}
                   </button>
                 )
